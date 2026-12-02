@@ -17,8 +17,11 @@ def _find_existing(problem_id: int, existing_dir: Path | None) -> list[Path]:
     if existing_dir is None or not existing_dir.exists():
         return []
     matches = []
+    pattern = re.compile(rf"(?<!\d){problem_id}(?!\d)")
     for path in existing_dir.rglob("*.ipynb"):
-        if re.search(rf"(?<!\d){problem_id}(?!\d)", str(path)):
+        # Match the problem number in a path component, not arbitrary digits
+        # embedded in a parent directory or unrelated filename.
+        if any(pattern.search(part) for part in path.parts):
             matches.append(path)
     return sorted(matches)
 
@@ -40,12 +43,14 @@ def build_notebook(step: Step, problem: Problem,
                    existing_dir: Path | None = None):
     matches = _find_existing(problem.problem_id, existing_dir)
     problem.existing_solution_paths = [str(path) for path in matches]
+    description = f"\n\n**문제 요약:** {problem.description}" if problem.description else ""
     cells = [
         new_markdown_cell(
             f"# {problem.problem_id}. {problem.title}\n\n"
             f"- 단계: {step.step_id}. {step.title}\n"
-            f"- 원문: [{problem.url}]({problem.url})\n\n"
-            "> 문제 전문은 원문 링크에서 확인하고, 이 노트북에는 풀이와 학습 기록을 작성합니다."
+            f"- 원문: [{problem.url}]({problem.url})"
+            f"{description}\n\n"
+            "> 문제 전문과 예제는 원문 링크에서 확인하고, 이 노트북에는 풀이와 학습 기록을 작성합니다."
         ),
         new_markdown_cell("## 문제 이해\n\n- 핵심 조건:\n- 입력/출력 형식:\n- 예외 조건:"),
         new_markdown_cell("## 풀이 아이디어\n\n"),

@@ -10,6 +10,7 @@ class Problem:
     step_id: int
     step_title: str
     source: str = "boj"
+    description: str = ""
     existing_solution_paths: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
