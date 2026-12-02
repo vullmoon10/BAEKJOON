@@ -45,7 +45,7 @@ class BojClient:
             if match and title:
                 step_id = int(match.group(1))
                 found[step_id] = (step_id, title, urljoin(BASE_URL, href))
-        return [found[key] for key in sorted(found)]
+        return list(found.values())
 
     @classmethod
     def parse_problems(cls, soup: BeautifulSoup, step_id: int,

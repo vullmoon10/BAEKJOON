@@ -37,7 +37,7 @@ def test_parse_problems_and_description_from_step_page():
     )
     problems = BojClient.parse_problems(soup, 1, "입출력과 사칙연산")
     assert [(p.problem_id, p.title) for p in problems] == [
-        (1000, "A+B"), (2557, "Hello World")
+        (2557, "Hello World"), (1000, "A+B")
     ]
     by_id = {p.problem_id: p for p in problems}
     assert by_id[2557].description == "Hello World!를 화면에 출력하는 문제"
