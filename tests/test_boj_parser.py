@@ -42,3 +42,45 @@ def test_parse_problems_and_description_from_step_page():
     by_id = {p.problem_id: p for p in problems}
     assert by_id[2557].description == "Hello World!를 화면에 출력하는 문제"
     assert by_id[1000].url == "https://www.acmicpc.net/problem/1000"
+
+
+def test_problem_order_follows_page_order_not_numeric_order():
+    soup = BeautifulSoup(
+        '<table>'
+        '<tr><td><a href="/problem/200">Later ID</a></td></tr>'
+        '<tr><td><a href="/problem/10">Earlier ID</a></td></tr>'
+        '</table>',
+        "html.parser",
+    )
+    problems = BojClient.parse_problems(soup, 1, "test")
+    assert [problem.problem_id for problem in problems] == [200, 10]
+
+
+def test_zero_problem_limit_does_not_fetch_pages(monkeypatch):
+    import pytest
+
+    client = BojClient()
+    monkeypatch.setattr(
+        client, "list_steps",
+        lambda: pytest.fail("list_steps should not be called for a zero limit"),
+    )
+    collection = client.collect(max_problems=0)
+    assert collection.source == "boj"
+    assert collection.steps == []
+
+
+def test_negative_collection_limit_is_rejected():
+    import pytest
+
+    client = BojClient()
+    with pytest.raises(ValueError, match="max_problems"):
+        client.collect(max_problems=-1)
+
+
+def test_http_client_has_bounded_transient_retries():
+    client = BojClient(retries=2)
+    adapter = client.session.get_adapter("https://www.acmicpc.net/step")
+    assert adapter.max_retries.total == 2
+    assert {429, 500, 502, 503, 504}.issubset(
+        set(adapter.max_retries.status_forcelist)
+    )
