@@ -1,0 +1,83 @@
+name: Full BOJ collection
+
+on:
+  push:
+    branches:
+      - rea/boj-core
+    paths:
+      - .github/workflows/full-collection.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boj-full-collection
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out REA
+        uses: actions/checkout@v4
+        with:
+          ref: rea/boj-core
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install REA
+        run: python -m pip install -e .
+
+      - name: Collect all BOJ steps and generate notebooks
+        run: |
+          python -m rea.adapters.boj \
+            --output "$RUNNER_TEMP/BOJ_Study" \
+            --delay 1.5 \
+            --timeout 30
+
+      - name: Validate full collection output
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "BOJ_Study"
+          catalog_path = root / "catalog.json"
+          assert catalog_path.is_file(), "catalog.json was not generated"
+          catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+          steps = catalog.get("steps", [])
+          problems = sum(len(step.get("problems", [])) for step in steps)
+          notebooks = list(root.rglob("*.ipynb"))
+          assert steps, "No BOJ steps were collected"
+          assert problems > 0, "No BOJ problems were collected"
+          assert len(notebooks) == problems, (
+              f"Notebook count ({len(notebooks)}) != problem count ({problems})"
+          )
+          print(f"Collected steps: {len(steps)}")
+          print(f"Collected problems: {problems}")
+          print(f"Generated notebooks: {len(notebooks)}")
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          summary.write_text(
+              "# Full BOJ collection\n\n"
+              f"- Steps: {len(steps)}\n"
+              f"- Problems: {problems}\n"
+              f"- Notebooks: {len(notebooks)}\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload complete study collection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BOJ-Study-full
+          path: ${{ runner.temp }}/BOJ_Study/
+          if-no-files-found: warn
+          retention-days: 30
