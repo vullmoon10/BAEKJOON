@@ -14,14 +14,22 @@ def _safe_name(value: str) -> str:
 
 
 def _find_existing(problem_id: int, existing_dir: Path | None) -> list[Path]:
+    """Find notebooks whose filename contains the problem ID as a numeric token.
+
+    Parent directory names are deliberately ignored to avoid mapping every
+    notebook below a folder named after a problem to that same problem.
+    """
     if existing_dir is None or not existing_dir.exists():
         return []
-    matches = []
-    pattern = re.compile(rf"(?<!\d){problem_id}(?!\d)")
+
+    matches: list[Path] = []
     for path in existing_dir.rglob("*.ipynb"):
-        # Match the problem number in a path component, not arbitrary digits
-        # embedded in a parent directory or unrelated filename.
-        if any(pattern.search(part) for part in path.parts):
+        tokens = re.findall(
+            r"(?<![A-Za-z0-9])(?:boj[_ -]*)?(\d+)(?!\d)",
+            path.stem,
+            flags=re.IGNORECASE,
+        )
+        if str(problem_id) in tokens:
             matches.append(path)
     return sorted(matches)
 
@@ -32,6 +40,7 @@ def _copy_code_cells(paths: list[Path]) -> list[str]:
         try:
             notebook = nbformat.read(path, as_version=4)
         except Exception:
+            # A malformed legacy notebook should not stop collection.
             continue
         for cell in notebook.cells:
             if cell.cell_type == "code" and cell.source.strip():
@@ -68,15 +77,23 @@ def build_notebook(step: Step, problem: Problem,
 
 
 def export_notebooks(steps: list[Step], output_dir: Path,
-                     existing_dir: Path | None = None) -> int:
+                     existing_dir: Path | None = None,
+                     overwrite: bool = False) -> int:
+    """Export notebooks; preserve existing user-edited notebooks by default."""
     count = 0
     for step in steps:
         step_dir = output_dir / f"{step.step_id:02d}_{_safe_name(step.title)}"
         for problem in step.problems:
+            matches = _find_existing(problem.problem_id, existing_dir)
+            problem.existing_solution_paths = [str(path) for path in matches]
+
             problem_dir = step_dir / f"{problem.problem_id}_{_safe_name(problem.title)}"
             problem_dir.mkdir(parents=True, exist_ok=True)
-            notebook = build_notebook(step, problem, existing_dir)
             target = problem_dir / f"{problem.problem_id}_{_safe_name(problem.title)}.ipynb"
+            if target.exists() and not overwrite:
+                continue
+
+            notebook = build_notebook(step, problem, existing_dir)
             nbformat.write(notebook, target)
             count += 1
     return count
