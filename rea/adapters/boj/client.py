@@ -4,6 +4,8 @@ from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from rea.core.models import Collection, Problem, Step
 
@@ -15,11 +17,23 @@ PROBLEM_RE = re.compile(r"^/problem/(\d+)/?$")
 
 class BojClient:
     def __init__(self, delay: float = 1.5, timeout: float = 15.0,
+                 retries: int = 3,
                  user_agent: str = "PersonalStudy-REA/0.1 (educational use)"):
         self.delay = max(0.5, delay)
         self.timeout = timeout
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": user_agent})
+        retry_policy = Retry(
+            total=max(0, retries),
+            connect=max(0, retries),
+            read=max(0, retries),
+            status=max(0, retries),
+            backoff_factor=0.5,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=frozenset({"GET"}),
+            respect_retry_after_header=True,
+        )
+        self.session.mount("https://", HTTPAdapter(max_retries=retry_policy))
         self._last_request = 0.0
 
     def _get_soup(self, path: str) -> BeautifulSoup:
@@ -93,6 +107,13 @@ class BojClient:
 
     def collect(self, max_steps: int | None = None,
                 max_problems: int | None = None) -> Collection:
+        if max_steps is not None and max_steps < 0:
+            raise ValueError("max_steps must be zero or greater")
+        if max_problems is not None and max_problems < 0:
+            raise ValueError("max_problems must be zero or greater")
+        if max_steps == 0 or max_problems == 0:
+            return Collection(source="boj", steps=[])
+
         step_rows = self.list_steps()
         if max_steps is not None:
             step_rows = step_rows[:max_steps]
