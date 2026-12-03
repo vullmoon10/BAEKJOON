@@ -84,3 +84,22 @@ def test_http_client_has_bounded_transient_retries():
     assert {429, 500, 502, 503, 504}.issubset(
         set(adapter.max_retries.status_forcelist)
     )
+
+
+def test_http_client_rejects_invalid_configuration():
+    import pytest
+
+    with pytest.raises(ValueError, match="delay"):
+        BojClient(delay=-0.1)
+    with pytest.raises(ValueError, match="timeout"):
+        BojClient(timeout=0)
+    with pytest.raises(ValueError, match="retries"):
+        BojClient(retries=-1)
+
+
+def test_cli_exposes_timeout_and_overwrite_options():
+    from rea.adapters.boj.__main__ import build_parser
+
+    args = build_parser().parse_args(["--timeout", "20", "--overwrite"])
+    assert args.timeout == 20
+    assert args.overwrite is True
