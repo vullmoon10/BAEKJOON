@@ -15,3 +15,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -e . pytest
       - run: pytest -q
+      - name: Live BOJ collection smoke test
+        run: |
+          python -m rea.adapters.boj --output "$RUNNER_TEMP/boj-smoke" --max-steps 1 --max-problems 5
+          python -c 'import json, os; from pathlib import Path; p = Path(os.environ["RUNNER_TEMP"]) / "boj-smoke"; c = json.loads((p / "catalog.json").read_text(encoding="utf-8")); assert c["problem_count"] == 5, c["problem_count"]; assert len(list(p.rglob("*.ipynb"))) == 5'
