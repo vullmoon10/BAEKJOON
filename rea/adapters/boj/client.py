@@ -19,15 +19,23 @@ class BojClient:
     def __init__(self, delay: float = 1.5, timeout: float = 15.0,
                  retries: int = 3,
                  user_agent: str = "PersonalStudy-REA/0.1 (educational use)"):
+        if delay < 0:
+            raise ValueError("delay must be zero or greater")
+        if timeout <= 0:
+            raise ValueError("timeout must be greater than zero")
+        if retries < 0:
+            raise ValueError("retries must be zero or greater")
+
+        # Keep a polite minimum interval even when callers request zero delay.
         self.delay = max(0.5, delay)
         self.timeout = timeout
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": user_agent})
         retry_policy = Retry(
-            total=max(0, retries),
-            connect=max(0, retries),
-            read=max(0, retries),
-            status=max(0, retries),
+            total=retries,
+            connect=retries,
+            read=retries,
+            status=retries,
             backoff_factor=0.5,
             status_forcelist=(429, 500, 502, 503, 504),
             allowed_methods=frozenset({"GET"}),
