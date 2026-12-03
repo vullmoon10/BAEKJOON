@@ -9,6 +9,7 @@ BOJ REA is the first reference adapter for the REA (Reverse Engineering Anything
 - Generate one study notebook per problem.
 - Optionally attach code cells from an existing local notebook collection by problem ID.
 - Write a machine-readable `catalog.json` containing collected metadata and solution mappings.
+- Run Python solutions against local test files with time, memory, and output limits.
 
 The collector intentionally stores public step-page metadata and canonical links, not full problem statements, examples, or images. Open the linked BOJ page to read the original statement.
 
@@ -16,6 +17,7 @@ The collector intentionally stores public step-page metadata and canonical links
 
 - Python 3.10+
 - Network access to `www.acmicpc.net` for live collection
+- Python local judge: Python 3.10+
 
 ## Quick start
 
@@ -45,16 +47,40 @@ python -m rea.adapters.boj \
   --existing ./BAEKJOON_split
 ```
 
-Configure request timing:
+## Local judge
 
-```bash
-python -m rea.adapters.boj \
-  --output ./BOJ_Study \
-  --delay 1.5 \
-  --timeout 20
+The initial judge executes Python solutions. Create a test directory with matching `.in` and `.out` files:
+
+```text
+tests/
+  sample.in
+  sample.out
+  edge.in
+  edge.out
 ```
 
-### Existing notebook protection
+Run:
+
+```bash
+python -m rea.judge ./solution.py --tests ./tests \
+  --time-limit 2 --memory-limit 256 --output-limit 16
+```
+
+- Time limit: wall-clock seconds per test (default 2).
+- Memory limit: MiB per solution process (default 256). Enforced with POSIX address-space limits or a Windows Job Object.
+- Output limit: MiB of stdout per test (default 16).
+- Verdicts: `AC`, `WA`, `TLE`, `MLE` (where the OS reports a memory-limit kill), `OLE`, `RE`, `CE`, and judge/configuration errors.
+- Output comparison ignores differences in whitespace by comparing whitespace-separated tokens. Problems requiring special floating-point or custom checking need a custom checker (not included yet).
+
+Example:
+
+```bash
+python -m rea.judge ./solution.py --tests ./tests
+```
+
+**Security note:** this is a personal local checker, not a hardened hostile-code sandbox. Run only code you trust. OS-level limits do not prevent every form of system access.
+
+## Existing notebook protection
 
 Existing generated notebooks are preserved by default. If a target notebook already exists, the exporter leaves it untouched.
 
@@ -77,8 +103,6 @@ Use `--overwrite` carefully: edits made directly inside generated notebooks will
 | `--delay` | `1.5` seconds | Minimum interval between HTTP requests (the client enforces at least 0.5 seconds) |
 | `--timeout` | `15` seconds | HTTP request timeout |
 | `--overwrite` | off | Replace existing generated notebooks |
-
-Negative collection limits and invalid timing values are rejected.
 
 ## Output
 
@@ -113,6 +137,12 @@ BOJ Adapter
   ├── step-page client
   ├── HTML parser
   └── BOJ-specific mapping
+
+Local Judge
+  ├── Python syntax check
+  ├── isolated subprocess execution
+  ├── time / memory / output limits
+  └── verdict and report
 ```
 
 This is the initial BOJ reference implementation. BOJ page markup can change; parser tests should be updated when that happens.
