@@ -80,7 +80,7 @@ class BojClient:
                     step_title=step_title,
                     description=description,
                 )
-        return [found[key] for key in sorted(found)]
+        return list(found.values())
 
     def list_steps(self) -> list[tuple[int, str, str]]:
         return self.parse_steps(self._get_soup("/step"))
