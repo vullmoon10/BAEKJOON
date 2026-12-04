@@ -41,7 +41,7 @@ from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -1006,7 +1006,8 @@ class REAWindow:
         self.selected=None; self.batch_running=False
         self.auto=tk.BooleanVar(value=self.db.setting("auto",True))
         self.strict=tk.BooleanVar(value=self.db.setting("strict",False))
-        self.git_sync=tk.BooleanVar(value=self.db.setting("git_sync",False))
+        # Saving should attempt the requested remote sync by default; users can opt out.
+        self.git_sync=tk.BooleanVar(value=self.db.setting("git_sync",True))
         self._build(); self.refresh()
         self.root.after(150,self.process_events)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
