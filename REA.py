@@ -372,7 +372,7 @@ def import_zip(path: Path):
         members=[
             x for x in archive.infolist()
             if x.filename.lower().endswith(".ipynb")
-            or PurePosixPath(x.filename.replace("\\\\","/")).name.lower()=="catalog.json"
+            or PurePosixPath(x.filename.replace("\\","/")).name.lower()=="catalog.json"
         ]
         notebook_members=[x for x in members if x.filename.lower().endswith(".ipynb")]
         if len(notebook_members)>MAX_ZIP_FILES:
@@ -913,13 +913,13 @@ def self_test():
     print(("PASS" if passed else "FAIL"),"strict/token comparison",token,exact)
     parser = BOJSampleParser()
     parser.feed(
-        '<pre id="sample-input-1">1 2\\n</pre>'
-        '<pre id="sample-output-1">3\\n</pre>'
+        '<pre id="sample-input-1">1 2\n</pre>'
+        '<pre id="sample-output-1">3\n</pre>'
         '<pre id="sample-input-2">&lt;tag&gt;</pre>'
         '<pre id="sample-output-2">&amp;</pre>'
     )
-    sample_ok = parser.samples.get(("input",1))=="1 2\\n"
-    sample_ok &= parser.samples.get(("output",1))=="3\\n"
+    sample_ok = parser.samples.get(("input",1))=="1 2\n"
+    sample_ok &= parser.samples.get(("output",1))=="3\n"
     sample_ok &= parser.samples.get(("input",2))=="<tag>"
     sample_ok &= parser.samples.get(("output",2))=="&"
     ok &= sample_ok
