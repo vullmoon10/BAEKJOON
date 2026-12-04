@@ -157,3 +157,49 @@ pytest -q
 ```
 
 GitHub Actions runs the unit suite and a bounded live smoke test (one step, up to five problems). The smoke test is not a full-catalog collection.
+
+
+## REA Desktop (single-file application)
+
+A standalone Tkinter desktop app is also available in `REA.py`. It uses only the Python standard library for local judging and notebook management.
+
+Run:
+
+```bash
+python REA.py
+```
+
+Run its built-in regression checks:
+
+```bash
+python REA.py --self-test
+```
+
+The desktop app can open an existing notebook folder or ZIP archive, read the REA `catalog.json` format, find notebooks by BOJ problem ID, edit and save the solution cell, watch external notebook changes, run local test cases, and keep case-by-case history in SQLite.
+
+### Automatic publishing policy
+
+- Saving a solution triggers local judging.
+- GitHub publishing is allowed only when every configured local test passes (AC), Git sync is enabled, and the exact saved source is the source that passed.
+- Automatic publishing is restricted to the `rea/boj-local-judge` branch. The `main` branch is never used by this workflow.
+- Git must be installed and the notebook folder must be inside a clone with an authenticated `origin` remote. GitHub authentication is handled by the user's Git credential manager; REA does not ask for or store a password or token.
+- A Git push failure is reported; REA does not force-push or overwrite remote history.
+
+### BOJ submission handoff
+
+The BOJ button opens the official submission form after confirmation. If optional Playwright is installed, REA can open a persistent local browser profile, wait for the user's own BOJ login, and prefill the source and Python 3 language when the page exposes those controls. The user must review the form and press BOJ's final Submit button manually. REA does not automate CAPTCHA or submit on the user's behalf. The submission-status button opens BOJ's public status page for that problem.
+
+Optional browser helper:
+
+```bash
+python -m pip install playwright
+python -m playwright install chromium
+```
+
+Without Playwright, REA copies the source to the clipboard and opens the official submission page.
+
+### Important judging limits
+
+- Local AC means the solution passed the test cases configured in REA; it is not a guarantee of BOJ AC because hidden tests are not available locally.
+- POSIX memory enforcement uses OS resource limits. Windows uses a Job Object when available and process-memory monitoring as a fallback.
+- This is a personal local runner, not a hardened sandbox for hostile code. Run only code you trust.
