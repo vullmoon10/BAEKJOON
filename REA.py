@@ -527,7 +527,18 @@ def _windows_job_limit(process, memory_mb):
         ]
 
     kernel32 = ctypes.WinDLL("kernel32",use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p,wintypes.LPCWSTR]
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,wintypes.DWORD,ctypes.c_void_p,wintypes.DWORD
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE,wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE,wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
     job = kernel32.CreateJobObjectW(None,None)
     if not job:
         raise OSError(ctypes.get_last_error(),"CreateJobObjectW failed")
@@ -548,7 +559,8 @@ def _windows_job_limit(process, memory_mb):
 def _kill_process(process, job=None, kernel32=None):
     if os.name == "nt":
         if job and kernel32:
-            kernel32.TerminateJobObject(job,1)
+            if not kernel32.TerminateJobObject(job,1):
+                raise OSError(ctypes.get_last_error(),"TerminateJobObject failed")
         else:
             process.kill()
     else:
@@ -596,7 +608,7 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                     kwargs["preexec_fn"] = lambda:_limits(memory_mb,time_limit,output_mb)
                     kwargs["start_new_session"] = True
                 process = subprocess.Popen(
-                    [sys.executable,"-I",str(script)],stdin=stdin_file,
+                    [sys.executable,"-X","utf8","-I",str(script)],stdin=stdin_file,
                     stdout=stdout_file,stderr=stderr_file,cwd=work,env=env,**kwargs
                 )
                 if os.name == "nt":
