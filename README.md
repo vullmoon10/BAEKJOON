@@ -177,6 +177,10 @@ python REA.py --self-test
 
 The desktop app can open an existing notebook folder or ZIP archive, read the REA `catalog.json` format, find notebooks by BOJ problem ID, edit and save the solution cell, watch external notebook changes, run local test cases, and keep case-by-case history in SQLite.
 
+It also includes **BOJ problem search and one-click notebook creation**. Use **BOJ 문제 검색·추가** in the toolbar to search public problem metadata by number, Korean title, or solved.ac query syntax. Select a result to create a minimal `.ipynb` in the active notebook folder (or the app-managed `%LOCALAPPDATA%/REA/notebooks` folder when no suitable folder is open). This uses the public solved.ac search API; it does not download or reproduce problem statements. The notebook contains the canonical BOJ link and an editable solution cell.
+
+The toolbar's **자가 진단** button runs the built-in regression tests and displays their output inside the app. The same test can still be run from a terminal with `python REA.py --self-test`.
+
 ### Automatic publishing policy
 
 - Saving a solution triggers local judging.
