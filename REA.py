@@ -369,8 +369,14 @@ def import_zip(path: Path):
     dest=Path(tempfile.mkdtemp(prefix="rea-import-",dir=str(imports_dir)))
     errors,count,total=[],0,0
     with zipfile.ZipFile(path) as archive:
-        members=[x for x in archive.infolist() if x.filename.lower().endswith(".ipynb")]
-        if len(members)>MAX_ZIP_FILES: raise ValueError(f"ZIP contains more than {MAX_ZIP_FILES:,} notebooks")
+        members=[
+            x for x in archive.infolist()
+            if x.filename.lower().endswith(".ipynb")
+            or PurePosixPath(x.filename.replace("\\\\","/")).name.lower()=="catalog.json"
+        ]
+        notebook_members=[x for x in members if x.filename.lower().endswith(".ipynb")]
+        if len(notebook_members)>MAX_ZIP_FILES:
+            raise ValueError(f"ZIP contains more than {MAX_ZIP_FILES:,} notebooks")
         for item in members:
             try:
                 name=item.filename.replace("\\","/"); pure=PurePosixPath(name)
@@ -378,7 +384,8 @@ def import_zip(path: Path):
                     raise ValueError("경로 이탈이 가능한 ZIP 항목")
                 mode=(item.external_attr>>16)&0xFFFF
                 if (mode&0o170000)==0o120000: raise ValueError("심볼릭 링크 항목")
-                if item.file_size>MAX_NOTEBOOK: raise ValueError("Notebook exceeds 32 MiB")
+                if item.file_size>MAX_NOTEBOOK:
+                    raise ValueError("Notebook/catalog item exceeds 32 MiB")
                 total+=item.file_size
                 if total>MAX_ZIP_TOTAL: raise ValueError("ZIP 압축 해제 총량이 512 MiB를 초과함")
                 target=dest.joinpath(*pure.parts); target.parent.mkdir(parents=True,exist_ok=True)
