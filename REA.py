@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import ast
+import math
+import shutil
 import hashlib
 import json
 import os
@@ -30,14 +32,14 @@ import time
 import tkinter as tk
 import zipfile
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tkinter import filedialog, messagebox, ttk
 from typing import Optional
 import webbrowser
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -61,24 +63,34 @@ def digest(s):
 
 
 class Database:
+    """SQLite persistence with automatic migrations from earlier REA builds."""
     def __init__(self):
         self.db = sqlite3.connect(data_dir() / "rea.sqlite3", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
-        self.db.executescript("""
-        PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS problems(
-          id TEXT PRIMARY KEY,title TEXT,url TEXT,path TEXT,code TEXT,hash TEXT,
-          verdict TEXT DEFAULT '미채점',last_run TEXT DEFAULT '');
-        CREATE TABLE IF NOT EXISTS cases(
-          case_id INTEGER PRIMARY KEY AUTOINCREMENT,problem_id TEXT,name TEXT,
-          input TEXT,expected TEXT);
-        CREATE TABLE IF NOT EXISTS runs(
-          run_id INTEGER PRIMARY KEY AUTOINCREMENT,problem_id TEXT,verdict TEXT,
-          detail TEXT,elapsed REAL,created TEXT);
-        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
-        """)
-        self.db.commit()
+        with self.lock:
+            self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS problems(
+              id TEXT PRIMARY KEY,title TEXT,url TEXT,path TEXT,code TEXT,hash TEXT,
+              verdict TEXT DEFAULT '미채점',last_run TEXT DEFAULT '',cell_index INTEGER);
+            CREATE TABLE IF NOT EXISTS cases(
+              case_id INTEGER PRIMARY KEY AUTOINCREMENT,problem_id TEXT,name TEXT,
+              input TEXT,expected TEXT);
+            CREATE TABLE IF NOT EXISTS runs(
+              run_id INTEGER PRIMARY KEY AUTOINCREMENT,problem_id TEXT,verdict TEXT,
+              detail TEXT,elapsed REAL,created TEXT);
+            CREATE TABLE IF NOT EXISTS case_runs(
+              result_id INTEGER PRIMARY KEY AUTOINCREMENT,run_id INTEGER,
+              case_id INTEGER,name TEXT,verdict TEXT,elapsed REAL,
+              actual TEXT,expected TEXT);
+            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
+            """)
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(problems)")}
+            if "cell_index" not in columns:
+                self.db.execute("ALTER TABLE problems ADD COLUMN cell_index INTEGER")
+            self.db.commit()
 
     def setting(self, key, default):
         with self.lock:
@@ -92,41 +104,55 @@ class Database:
 
     def set_setting(self, key, value):
         with self.lock:
-            self.db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                            (key, json.dumps(value)))
+            self.db.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value))
+            )
             self.db.commit()
 
     def put_problem(self, p):
         with self.lock:
-            self.db.execute("""INSERT INTO problems(id,title,url,path,code,hash)
-            VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-            title=excluded.title,url=excluded.url,path=excluded.path,
-            code=excluded.code,hash=excluded.hash""",
-            (p["id"],p["title"],p["url"],p["path"],p["code"],p["hash"]))
+            self.db.execute("""INSERT INTO problems
+                (id,title,url,path,code,hash,cell_index)
+                VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET
+                  title=excluded.title,url=excluded.url,path=excluded.path,
+                  code=excluded.code,hash=excluded.hash,
+                  cell_index=excluded.cell_index""",
+                (p["id"],p["title"],p["url"],p["path"],p["code"],p["hash"],p.get("cell_index")))
             self.db.commit()
 
     def problems(self):
         with self.lock:
-            return [dict(x) for x in self.db.execute("SELECT * FROM problems ORDER BY CAST(id AS INTEGER),id")]
+            return [dict(x) for x in self.db.execute(
+                "SELECT * FROM problems ORDER BY CAST(id AS INTEGER),id")]
 
     def problem(self, pid):
         with self.lock:
             x = self.db.execute("SELECT * FROM problems WHERE id=?", (pid,)).fetchone()
             return dict(x) if x else None
 
-    def update_code(self, pid, code):
+    def update_code(self, pid, code, cell_index=None):
         with self.lock:
-            self.db.execute("UPDATE problems SET code=?,hash=? WHERE id=?", (code,digest(code),pid))
+            self.db.execute(
+                "UPDATE problems SET code=?,hash=?,cell_index=COALESCE(?,cell_index) WHERE id=?",
+                (code,digest(code),cell_index,pid)
+            )
             self.db.commit()
 
     def cases(self, pid):
         with self.lock:
-            return [dict(x) for x in self.db.execute("SELECT * FROM cases WHERE problem_id=? ORDER BY case_id",(pid,))]
+            return [dict(x) for x in self.db.execute(
+                "SELECT * FROM cases WHERE problem_id=? ORDER BY case_id",(pid,))]
 
     def add_case(self, pid, name, inp, expected):
         with self.lock:
-            self.db.execute("INSERT INTO cases(problem_id,name,input,expected) VALUES(?,?,?,?)",
-                            (pid,name,inp,expected))
+            self.db.execute("DELETE FROM cases WHERE problem_id=? AND name=?", (pid,name))
+            self.db.execute(
+                "INSERT INTO cases(problem_id,name,input,expected) VALUES(?,?,?,?)",
+                (pid,name,inp,expected)
+            )
             self.db.commit()
 
     def delete_case(self, cid):
@@ -134,12 +160,36 @@ class Database:
             self.db.execute("DELETE FROM cases WHERE case_id=?", (cid,))
             self.db.commit()
 
-    def record(self, pid, verdict, detail, elapsed):
+    def case_results(self, pid):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT MAX(run_id) AS run_id FROM runs WHERE problem_id=?", (pid,)
+            ).fetchone()
+            if not row or row["run_id"] is None:
+                return []
+            return [dict(x) for x in self.db.execute(
+                "SELECT * FROM case_runs WHERE run_id=? ORDER BY result_id", (row["run_id"],)
+            )]
+
+    def record(self, pid, verdict, detail, elapsed, case_details=None):
         with self.lock:
             stamp = timestamp()
-            self.db.execute("INSERT INTO runs(problem_id,verdict,detail,elapsed,created) VALUES(?,?,?,?,?)",
-                            (pid,verdict,detail,elapsed,stamp))
-            self.db.execute("UPDATE problems SET verdict=?,last_run=? WHERE id=?", (verdict,stamp,pid))
+            cur = self.db.execute(
+                "INSERT INTO runs(problem_id,verdict,detail,elapsed,created) VALUES(?,?,?,?,?)",
+                (pid,verdict,detail,elapsed,stamp)
+            )
+            run_id = cur.lastrowid
+            for row in case_details or []:
+                self.db.execute("""INSERT INTO case_runs
+                    (run_id,case_id,name,verdict,elapsed,actual,expected)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    (run_id,row.get("case_id"),row.get("name",""),row.get("verdict",""),
+                     float(row.get("elapsed",0)),row.get("actual",""),row.get("expected",""))
+                )
+            self.db.execute(
+                "UPDATE problems SET verdict=?,last_run=? WHERE id=?",
+                (verdict,stamp,pid)
+            )
             self.db.commit()
 
     def history(self, pid):
@@ -148,182 +198,481 @@ class Database:
                 "SELECT * FROM runs WHERE problem_id=? ORDER BY run_id DESC LIMIT 30",(pid,))]
 
     def close(self):
-        self.db.close()
+        with self.lock:
+            self.db.close()
+
+def _cell_source(cell):
+    value = cell.get("source", "")
+    return "".join(value) if isinstance(value, list) else str(value or "")
+
+
+def _solution_cell(cells):
+    """Return (cell index, source); prefer an explicit solution tag or section."""
+    code_cells = [
+        (i, _cell_source(cell))
+        for i,cell in enumerate(cells)
+        if isinstance(cell,dict) and cell.get("cell_type") == "code"
+        and _cell_source(cell).strip()
+    ]
+    if not code_cells:
+        return None, ""
+
+    tagged = []
+    for i,cell in enumerate(cells):
+        if not isinstance(cell,dict) or cell.get("cell_type") != "code":
+            continue
+        tags = (cell.get("metadata") or {}).get("tags", [])
+        if any("solution" in str(tag).lower() or "풀이" in str(tag) for tag in tags):
+            if _cell_source(cell).strip():
+                tagged.append((i,_cell_source(cell)))
+    if tagged:
+        return tagged[-1]
+
+    for i,cell in enumerate(cells):
+        if not isinstance(cell,dict) or cell.get("cell_type") != "markdown":
+            continue
+        text = _cell_source(cell)
+        if re.search(r"(^|\n)\s*#{1,6}\s*(내\s*풀이|나의\s*풀이|solution)\b",text,re.I):
+            for j in range(i+1,len(cells)):
+                candidate = cells[j]
+                if not isinstance(candidate,dict):
+                    continue
+                if candidate.get("cell_type") == "markdown" and re.match(
+                    r"\s*#{1,6}\s+",_cell_source(candidate)
+                ):
+                    break
+                if candidate.get("cell_type") == "code":
+                    return j,_cell_source(candidate)
+
+    return code_cells[-1]
 
 
 def notebook_info(raw: bytes, path: str):
     if len(raw) > MAX_NOTEBOOK:
-        raise ValueError("Notebook exceeds 32 MiB")
-    doc = json.loads(raw.decode("utf-8-sig"))
-    if not isinstance(doc, dict) or not isinstance(doc.get("cells"), list):
+        raise ValueError(f"Notebook exceeds {MAX_NOTEBOOK // (1024*1024)} MiB")
+    try:
+        doc = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError,json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid notebook JSON: {exc}") from exc
+    if not isinstance(doc,dict) or not isinstance(doc.get("cells"),list):
         raise ValueError("Invalid ipynb structure")
+
     meta = doc.get("metadata") or {}
-    title, url, code, tagged = "", "", [], []
-    for i, cell in enumerate(doc["cells"]):
-        if not isinstance(cell, dict):
+    title,url = "", ""
+    for cell in doc["cells"]:
+        if not isinstance(cell,dict):
             continue
-        src = cell.get("source", "")
-        src = "".join(src) if isinstance(src, list) else str(src)
+        text = _cell_source(cell)
         if cell.get("cell_type") == "markdown":
             if not title:
-                for line in src.splitlines():
-                    line = re.sub(r"^\s*#+\s*", "", line).strip()
+                for line in text.splitlines():
+                    line = re.sub(r"^\s*#+\s*","",line).strip()
                     if line:
                         title = line[:200]
                         break
-            m = re.search(r"https?://(?:www\.)?acmicpc\.net/problem/\d+", src)
-            if m:
-                url = m.group(0)
-        elif cell.get("cell_type") == "code" and src.strip():
-            code.append((i, src))
-            tags = (cell.get("metadata") or {}).get("tags", [])
-            if any("solution" in str(t).lower() or "풀이" in str(t) for t in tags):
-                tagged.append((i, src))
+            match = re.search(r"https?://(?:www\.)?acmicpc\.net/problem/(\d+)",text)
+            if match:
+                url = f"https://www.acmicpc.net/problem/{match.group(1)}"
+
+    problem_id = ""
+    if isinstance(meta,dict):
+        for key in ("problem_id","boj_id","problemId","id"):
+            value = meta.get(key)
+            if value is not None and re.fullmatch(r"\d{1,7}",str(value).strip()):
+                problem_id = str(value).strip()
+                break
+    if not problem_id:
+        match = re.search(r"^\s*#+\s*(\d{1,7})\s*[.:]", "\n".join(
+            _cell_source(c) for c in doc["cells"][:5] if isinstance(c,dict)
+        ))
+        if match:
+            problem_id = match.group(1)
+    if not problem_id:
+        match = re.search(r"(?:acmicpc\.net/problem/|BOJ[-_ ]?)(\d{1,7})",Path(path).name,re.I)
+        if match:
+            problem_id = match.group(1)
+    if not problem_id:
+        match = re.search(r"(?<!\d)(\d{1,7})(?=[ _\-\[\].])",Path(path).stem)
+        if match:
+            problem_id = match.group(1)
+    if not problem_id:
+        return None
+
     if not title:
         title = Path(path).stem
-    candidates = []
-    if isinstance(meta, dict):
-        for key in ("problem_id", "boj_id", "problemId", "id"):
-            if meta.get(key) is not None:
-                candidates.append(str(meta[key]))
-    pid = next((x for x in candidates if re.fullmatch(r"\d{1,7}", x)), "")
-    search = path + " " + title
-    m = re.search(r"(?:acmicpc\.net/problem/|BOJ[-_ ]?)(\d{1,7})", search, re.I)
-    if not pid and m:
-        pid = m.group(1)
-    if not pid:
-        m = re.search(r"(?<!\d)(\d{1,7})(?=[ _\-\[\].])", Path(path).name)
-        if m:
-            pid = m.group(1)
-    if not pid:
-        blob = json.dumps(meta, ensure_ascii=False)
-        m = re.search(r"acmicpc\.net/problem/(\d+)", blob)
-        if m:
-            pid = m.group(1)
-    if not pid:
-        return None
+    title = re.sub(r"^\d{1,7}\s*[.:_-]\s*","",title).strip() or f"문제 {problem_id}"
     if not url:
-        url = f"https://www.acmicpc.net/problem/{pid}"
-    # Prefer tagged solution cell; otherwise use the final non-empty code cell.
-    solution = (tagged[-1][1] if tagged else (code[-1][1] if code else ""))
-    return {"id":pid,"title":title,"url":url,"path":path,
-            "code":solution,"hash":digest(solution)}
+        url = f"https://www.acmicpc.net/problem/{problem_id}"
+    cell_index,solution = _solution_cell(doc["cells"])
+    return {
+        "id":problem_id,"title":title,"url":url,"path":str(path),
+        "code":solution,"hash":digest(solution),"cell_index":cell_index,
+    }
 
 
 def scan(root: Path):
-    found, errors = [], []
-    for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in {".git","__pycache__",".ipynb_checkpoints"}]
+    if not root.exists() or not root.is_dir():
+        raise ValueError(f"Not a folder: {root}")
+    found_by_id, errors = {}, []
+    for base,dirs,files in os.walk(root,followlinks=False):
+        dirs[:] = [d for d in dirs if d not in {
+            ".git","__pycache__",".ipynb_checkpoints",".venv","venv","node_modules"
+        }]
         for name in files:
             if not name.lower().endswith(".ipynb"):
                 continue
-            path = Path(base) / name
+            path = Path(base)/name
+            if path.is_symlink():
+                continue
             try:
-                p = notebook_info(path.read_bytes(), str(path))
-                if p:
-                    found.append(p)
+                item = notebook_info(path.read_bytes(),str(path))
+                if not item:
+                    errors.append((str(path),"문제 ID를 찾지 못함"))
+                    continue
+                try:
+                    mtime = path.stat().st_mtime_ns
+                except OSError:
+                    mtime = 0
+                score = (bool(item["code"].strip() and "여기에 풀이 코드를 작성" not in item["code"]),
+                         mtime)
+                item["_score"] = score
+                previous = found_by_id.get(item["id"])
+                if previous is None or score > previous["_score"]:
+                    if previous is not None:
+                        errors.append((str(path),f"문제 {item['id']} 중복: 더 완성된 풀이 파일로 선택"))
+                    found_by_id[item["id"]] = item
                 else:
-                    errors.append((str(path), "문제 ID를 찾지 못함"))
-            except Exception as e:
-                errors.append((str(path), str(e)))
-    return found, errors
+                    errors.append((str(path),f"문제 {item['id']} 중복: 다른 파일을 대표로 선택"))
+            except Exception as exc:
+                errors.append((str(path),str(exc)))
+    found = list(found_by_id.values())
+    for item in found:
+        item.pop("_score",None)
+    found.sort(key=lambda p:(int(p["id"]),p["id"]))
+    return found,errors
+
+
+MAX_ZIP_TOTAL = 512 * 1024 * 1024
+MAX_ZIP_FILES = 10000
 
 
 def import_zip(path: Path):
-    dest = data_dir() / "imports" / (path.stem + "_" + str(int(time.time())))
-    dest.mkdir(parents=True, exist_ok=True)
-    errors, count = [], 0
-    with zipfile.ZipFile(path) as z:
-        members = [x for x in z.infolist() if x.filename.lower().endswith(".ipynb")]
-        if len(members) > 10000:
-            raise ValueError("ZIP contains more than 10,000 notebooks")
+    import tempfile as _tempfile
+    dest = Path(_tempfile.mkdtemp(prefix="rea-import-",dir=str(data_dir()/"imports") if (data_dir()/"imports").exists() else None))
+    if not (data_dir()/"imports").exists():
+        dest = Path(_tempfile.mkdtemp(prefix="rea-import-"))
+    errors,count,total = [],0,0
+    with zipfile.ZipFile(path) as archive:
+        members = [item for item in archive.infolist() if item.filename.lower().endswith(".ipynb")]
+        if len(members) > MAX_ZIP_FILES:
+            raise ValueError(f"ZIP contains more than {MAX_ZIP_FILES:,} notebooks")
         for item in members:
             try:
+                name = item.filename.replace("\\","/")
+                pure = PurePosixPath(name)
+                if pure.is_absolute() or any(part in ("..","") for part in pure.parts):
+                    raise ValueError("경로 이탈이 가능한 ZIP 항목")
+                if re.match(r"^[A-Za-z]:",name):
+                    raise ValueError("절대 경로 ZIP 항목")
+                mode = (item.external_attr >> 16) & 0xFFFF
+                if (mode & 0o170000) == 0o120000:
+                    raise ValueError("심볼릭 링크 항목")
                 if item.file_size > MAX_NOTEBOOK:
                     raise ValueError("Notebook exceeds 32 MiB")
-                parts = [x for x in Path(item.filename.replace("\\","/")).parts if x not in ("", ".", "..", "/")]
-                if not parts:
-                    continue
-                target = dest.joinpath(*parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
+                total += item.file_size
+                if total > MAX_ZIP_TOTAL:
+                    raise ValueError("ZIP의 압축 해제 총량이 512 MiB를 초과함")
+                target = dest.joinpath(*pure.parts)
+                target.parent.mkdir(parents=True,exist_ok=True)
+                payload = archive.read(item)
+                if len(payload) != item.file_size:
+                    raise ValueError("ZIP 항목 크기 검증 실패")
                 if target.exists():
-                    target = target.with_name(target.stem + f"_{count}" + target.suffix)
-                target.write_bytes(z.read(item))
+                    target = target.with_name(target.stem+"_"+str(count)+target.suffix)
+                target.write_bytes(payload)
                 count += 1
-            except Exception as e:
-                errors.append((item.filename, str(e)))
-    return dest, errors
+            except Exception as exc:
+                errors.append((item.filename,str(exc)))
+    if count == 0 and not errors:
+        errors.append((str(path),"ZIP 안에 ipynb 파일이 없음"))
+    return dest,errors
 
 
-def _limits(memory_mb):
+def write_notebook_solution(problem, code):
+    """Atomically save edited code into the selected notebook's solution cell."""
+    path = Path(problem["path"])
+    if not path.is_file():
+        raise FileNotFoundError(f"Notebook not found: {path}")
+    raw = path.read_bytes()
+    if len(raw) > MAX_NOTEBOOK:
+        raise ValueError("Notebook exceeds configured size limit")
+    doc = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(doc,dict) or not isinstance(doc.get("cells"),list):
+        raise ValueError("Invalid notebook structure")
+    cells = doc["cells"]
+    index = problem.get("cell_index")
+    if not isinstance(index,int) or not (0 <= index < len(cells)) or cells[index].get("cell_type") != "code":
+        index,old_source = _solution_cell(cells)
+    if index is not None and cells[index].get("cell_type") == "code":
+        cell = cells[index]
+        cell["source"] = code
+        cell["outputs"] = []
+        cell["execution_count"] = None
+        metadata = cell.setdefault("metadata",{})
+        tags = metadata.setdefault("tags",[])
+        if "rea-solution" not in tags:
+            tags.append("rea-solution")
+    else:
+        insert_at = len(cells)
+        for i,cell in enumerate(cells):
+            if cell.get("cell_type") == "markdown" and re.search(r"내\s*풀이",_cell_source(cell)):
+                insert_at = i+1
+                break
+        cell = {
+            "cell_type":"code","execution_count":None,
+            "metadata":{"tags":["rea-solution"]},"outputs":[],"source":code
+        }
+        cells.insert(insert_at,cell)
+        index = insert_at
+
+    payload = json.dumps(doc,ensure_ascii=False,indent=2)+"\n"
+    temp = path.with_name(path.name+".rea-tmp")
     try:
-        import resource
-        n = int(memory_mb) * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (n,n))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (64*1024*1024,64*1024*1024))
-    except Exception:
-        pass
+        temp.write_text(payload,encoding="utf-8",newline="\n")
+        os.replace(temp,path)
+    finally:
+        try:
+            if temp.exists():
+                temp.unlink()
+        except OSError:
+            pass
+    return index
+
+
+def git_publish_notebook(path: Path, problem_id: str):
+    """Commit and push only this notebook using the user's configured Git credentials."""
+    git = shutil.which("git")
+    if not git:
+        raise RuntimeError("Git이 설치되어 있지 않아 원격 반영을 할 수 없음")
+    path = path.resolve()
+
+    def call(args,timeout=30):
+        result = subprocess.run([git,"-C",str(path.parent),*args],capture_output=True,
+                                text=True,encoding="utf-8",errors="replace",timeout=timeout)
+        if result.returncode:
+            message = (result.stderr or result.stdout or "git 명령 실패").strip()
+            raise RuntimeError(message[-1800:])
+        return result.stdout.strip()
+
+    root = Path(call(["rev-parse","--show-toplevel"])).resolve()
+    try:
+        relative = path.relative_to(root).as_posix()
+    except ValueError:
+        raise RuntimeError("노트북이 Git 저장소 내부에 있지 않음")
+    branch = call(["branch","--show-current"])
+    if not branch:
+        raise RuntimeError("detached HEAD 상태라 브랜치에 반영할 수 없음")
+    call(["remote","get-url","origin"])
+    call(["add","--",relative])
+    staged = subprocess.run([git,"-C",str(root),"diff","--cached","--quiet","--",relative])
+    if staged.returncode == 0:
+        return "원격 반영할 변경 사항이 없음"
+    if staged.returncode not in (0,1):
+        raise RuntimeError("Git stage 상태 확인 실패")
+    message = f"REA: save BOJ {problem_id} notebook"
+    call(["-c","core.quotepath=false","commit","-m",message,"--",relative],timeout=60)
+    try:
+        call(["push","-u","origin",branch],timeout=90)
+    except Exception as exc:
+        raise RuntimeError(f"로컬 커밋은 완료됐지만 push 실패. 강제 덮어쓰기는 하지 않았어. {exc}") from exc
+    return f"GitHub 반영 완료: {branch}"
+
+
+def _limits(memory_mb, time_limit, output_mb):
+    import resource
+    memory = int(memory_mb)*1024*1024
+    output = int(output_mb)*1024*1024
+    cpu = max(1,math.ceil(float(time_limit)))
+    resource.setrlimit(resource.RLIMIT_AS,(memory,memory))
+    resource.setrlimit(resource.RLIMIT_CPU,(cpu,cpu+1))
+    resource.setrlimit(resource.RLIMIT_FSIZE,(output,output))
+
+
+def _windows_job_limit(process, memory_mb):
+    """Apply a per-process memory cap and kill descendants when the job closes."""
+    import ctypes
+    from ctypes import wintypes
+
+    size_t = ctypes.c_size_t
+    ulong_ptr = ctypes.c_size_t
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [(name,ctypes.c_ulonglong) for name in (
+            "ReadOperationCount","WriteOperationCount","OtherOperationCount",
+            "ReadTransferCount","WriteTransferCount","OtherTransferCount"
+        )]
+
+    class BASIC_LIMIT(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit",ctypes.c_longlong),
+            ("PerJobUserTimeLimit",ctypes.c_longlong),
+            ("LimitFlags",wintypes.DWORD),
+            ("MinimumWorkingSetSize",size_t),
+            ("MaximumWorkingSetSize",size_t),
+            ("ActiveProcessLimit",wintypes.DWORD),
+            ("Affinity",ulong_ptr),
+            ("PriorityClass",wintypes.DWORD),
+            ("SchedulingClass",wintypes.DWORD),
+        ]
+
+    class EXTENDED_LIMIT(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation",BASIC_LIMIT),
+            ("IoInfo",IO_COUNTERS),
+            ("ProcessMemoryLimit",size_t),
+            ("JobMemoryLimit",size_t),
+            ("PeakProcessMemoryUsed",size_t),
+            ("PeakJobMemoryUsed",size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32",use_last_error=True)
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    job = kernel32.CreateJobObjectW(None,None)
+    if not job:
+        raise OSError(ctypes.get_last_error(),"CreateJobObjectW failed")
+    info = EXTENDED_LIMIT()
+    info.BasicLimitInformation.LimitFlags = 0x00000100 | 0x00002000
+    info.ProcessMemoryLimit = int(memory_mb)*1024*1024
+    if not kernel32.SetInformationJobObject(job,9,ctypes.byref(info),ctypes.sizeof(info)):
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(job)
+        raise OSError(error,"SetInformationJobObject failed")
+    if not kernel32.AssignProcessToJobObject(job,wintypes.HANDLE(int(process._handle))):
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(job)
+        raise OSError(error,"AssignProcessToJobObject failed")
+    return job,kernel32
+
+
+def _kill_process(process, job=None, kernel32=None):
+    if os.name == "nt":
+        if job and kernel32:
+            kernel32.TerminateJobObject(job,1)
+        else:
+            process.kill()
+    else:
+        try:
+            os.killpg(process.pid,signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def execute(code, stdin, time_limit, memory_mb, output_mb):
     try:
         ast.parse(code)
-    except SyntaxError as e:
-        return "CE", f"{e.msg} (line {e.lineno})", 0.0, None
-    with tempfile.TemporaryDirectory(prefix="rea_") as tmp:
-        root = Path(tmp)
-        script, inp, out, err = [root / n for n in ("main.py","input.txt","output.txt","error.txt")]
-        script.write_text(code, encoding="utf-8")
-        inp.write_text(stdin, encoding="utf-8")
-        start = time.monotonic()
-        proc = None
+    except SyntaxError as exc:
+        return "CE",f"{exc.msg} (line {exc.lineno})",0.0,None
+    if not math.isfinite(float(time_limit)) or float(time_limit) <= 0:
+        return "JE","시간 제한 설정이 올바르지 않음",0.0,None
+    if int(memory_mb) < 32 or int(output_mb) < 1:
+        return "JE","메모리/출력 제한은 메모리 32 MiB, 출력 1 MiB 이상이어야 함",0.0,None
+
+    with tempfile.TemporaryDirectory(prefix="rea-") as work:
+        root = Path(work)
+        script,inp = root/"main.py",root/"input.txt"
+        script.write_text(code,encoding="utf-8")
+        inp.write_text(stdin,encoding="utf-8")
+        env = {
+            "PYTHONIOENCODING":"utf-8",
+            "PATH":os.environ.get("PATH",""),
+            "SYSTEMROOT":os.environ.get("SYSTEMROOT",""),
+            "WINDIR":os.environ.get("WINDIR",""),
+            "TMP":work,"TEMP":work,
+        }
+        if not env["SYSTEMROOT"]:
+            env.pop("SYSTEMROOT")
+        if not env["WINDIR"]:
+            env.pop("WINDIR")
+        started = time.monotonic()
+        process,job,kernel32 = None,None,None
+        verdict = None
         try:
-            with inp.open("rb") as fi, out.open("wb") as fo, err.open("wb") as fe:
+            with inp.open("rb") as stdin_file, (root/"stdout.bin").open("wb") as stdout_file, (root/"stderr.bin").open("wb") as stderr_file:
                 kwargs = {}
-                if os.name == "posix":
-                    kwargs.update(preexec_fn=lambda: _limits(memory_mb), start_new_session=True)
-                proc = subprocess.Popen([sys.executable,"-I",str(script)], stdin=fi,stdout=fo,stderr=fe,
-                                         cwd=tmp,env={"PYTHONIOENCODING":"utf-8"},**kwargs)
-                verdict = None
-                deadline = start + max(.05,float(time_limit))
-                while proc.poll() is None:
+                if os.name == "nt":
+                    kwargs["creationflags"] = getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0)
+                else:
+                    kwargs["preexec_fn"] = lambda:_limits(memory_mb,time_limit,output_mb)
+                    kwargs["start_new_session"] = True
+                process = subprocess.Popen(
+                    [sys.executable,"-I",str(script)],stdin=stdin_file,
+                    stdout=stdout_file,stderr=stderr_file,cwd=work,env=env,**kwargs
+                )
+                if os.name == "nt":
+                    job,kernel32 = _windows_job_limit(process,memory_mb)
+
+                deadline = started + float(time_limit)
+                max_output = int(output_mb)*1024*1024
+                while process.poll() is None:
                     try:
-                        size = out.stat().st_size
+                        out_size = os.fstat(stdout_file.fileno()).st_size
+                        err_size = os.fstat(stderr_file.fileno()).st_size
                     except OSError:
-                        size = 0
-                    if size > int(output_mb)*1024*1024:
+                        out_size,err_size = 0,0
+                    if out_size > max_output:
+                        verdict = "OLE"
+                        break
+                    if err_size > 2*1024*1024:
                         verdict = "OLE"
                         break
                     if time.monotonic() > deadline:
                         verdict = "TLE"
                         break
-                    time.sleep(.01)
+                    time.sleep(0.01)
+
                 if verdict:
+                    _kill_process(process,job,kernel32)
                     try:
-                        if os.name == "posix":
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        else:
-                            proc.kill()
-                    except Exception:
-                        try: proc.kill()
-                        except Exception: pass
-                    proc.wait(timeout=2)
-                elapsed = time.monotonic()-start
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=2)
+
+                elapsed = time.monotonic()-started
+                stdout_file.flush()
+                stderr_file.flush()
+                out_size = os.fstat(stdout_file.fileno()).st_size
+                err_size = os.fstat(stderr_file.fileno()).st_size
                 if verdict:
-                    return verdict, "출력 제한 초과" if verdict=="OLE" else "시간 제한 초과", elapsed, None
-                if out.stat().st_size > int(output_mb)*1024*1024:
+                    detail = "출력 제한 초과" if verdict == "OLE" else "시간 제한 초과"
+                    return verdict,detail,elapsed,None
+                if out_size > max_output or err_size > 2*1024*1024:
                     return "OLE","출력 제한 초과",elapsed,None
-                stderr = err.read_text(encoding="utf-8",errors="replace")[:4000]
-                if proc.returncode:
+                stdout_file.seek(0)
+                actual = stdout_file.read(max_output+1).decode("utf-8",errors="replace")
+                stderr_file.seek(0)
+                stderr = stderr_file.read(4000).decode("utf-8",errors="replace")
+                code_rc = process.returncode
+                if code_rc:
                     if "MemoryError" in stderr:
                         return "MLE",stderr,elapsed,None
-                    return "RE",stderr or f"exit code {proc.returncode}",elapsed,None
-                return "OK",out.read_text(encoding="utf-8",errors="replace"),elapsed,None
-        except Exception as e:
-            if proc:
-                try: proc.kill()
-                except Exception: pass
-            return "JE",f"{type(e).__name__}: {e}",time.monotonic()-start,None
+                    if os.name == "nt" and (int(code_rc)&0xFFFFFFFF) in (0xC0000017,0xC000012D):
+                        return "MLE",stderr or "Windows Job Object memory limit exceeded",elapsed,None
+                    if os.name != "nt" and code_rc == -getattr(signal,"SIGKILL",9):
+                        return "MLE",stderr or "process killed by memory limit",elapsed,None
+                    return "RE",stderr or f"exit code {code_rc}",elapsed,None
+                return "OK",actual,elapsed,None
+        except Exception as exc:
+            if process is not None and process.poll() is None:
+                try:
+                    _kill_process(process,job,kernel32)
+                    process.wait(timeout=2)
+                except Exception:
+                    pass
+            return "JE",f"{type(exc).__name__}: {exc}",time.monotonic()-started,None
+        finally:
+            if job and kernel32:
+                kernel32.CloseHandle(job)
 
 
 def judge(code, cases, time_limit, memory_mb, output_mb, strict=False):
@@ -331,20 +680,31 @@ def judge(code, cases, time_limit, memory_mb, output_mb, strict=False):
         return "CE","풀이 코드가 비어 있음",0.0,[]
     if not cases:
         return "NO_TEST_DATA","등록된 테스트 케이스가 없음",0.0,[]
-    details, total = [], 0.0
-    for i, case in enumerate(cases,1):
-        v, actual, elapsed, _ = execute(code,case["input"],time_limit,memory_mb,output_mb)
+    details,total,overall = [],0.0,"AC"
+    for index,case in enumerate(cases,1):
+        verdict,actual,elapsed,_ = execute(
+            code,case["input"],time_limit,memory_mb,output_mb
+        )
         total += elapsed
-        if v == "OK":
+        if verdict == "OK":
             passed = actual == case["expected"] if strict else actual.split() == case["expected"].split()
-            cv = "AC" if passed else "WA"
-            details.append((case["name"],cv,elapsed,actual,case["expected"]))
-            if not passed:
-                return "WA",f"{i}번째 테스트 케이스 불일치",total,details
+            case_verdict = "AC" if passed else "WA"
         else:
-            details.append((case["name"],v,elapsed,actual,""))
-            return v,f"{i}번째 테스트 케이스: {actual}",total,details
-    return "AC",f"{len(cases)}개 테스트 통과",total,details
+            case_verdict = verdict
+        details.append({
+            "case_id":case.get("case_id"),"name":case.get("name",f"Case {index}"),
+            "verdict":case_verdict,"elapsed":elapsed,
+            "actual":actual if isinstance(actual,str) else str(actual),
+            "expected":case.get("expected",""),
+        })
+        if case_verdict != "AC" and overall == "AC":
+            overall = case_verdict
+    if overall == "AC":
+        detail = f"{len(cases)}개 테스트 케이스 통과"
+    else:
+        failed = next((i for i,row in enumerate(details,1) if row["verdict"] != "AC"),1)
+        detail = f"{failed}번째 테스트 케이스: {details[failed-1]['verdict']}"
+    return overall,detail,total,details
 
 
 class Watcher(threading.Thread):
