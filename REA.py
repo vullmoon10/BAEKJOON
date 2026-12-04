@@ -1239,6 +1239,8 @@ class REAWindow:
         self._build(); self.refresh()
         self.root.after(150,self.process_events)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
+        # Load the repository's bundled BOJ archive automatically on first launch.
+        self.root.after(250,self.load_bundled_data)
 
     def _build(self):
         top=ttk.Frame(self.root,padding=10); top.pack(fill="x")
@@ -1612,19 +1614,43 @@ class REAWindow:
                 self.events.put(("batch_done",None))
         threading.Thread(target=worker,daemon=True).start()
 
+    def load_bundled_data(self):
+        """Load BOJ_Study if present; otherwise extract the bundled ZIP once."""
+        base=Path(__file__).resolve().parent
+        notebook_dir=base/"BOJ_Study"
+        archive=base/"BOJ-Study-full.zip"
+        if notebook_dir.is_dir():
+            self.load_path(notebook_dir)
+        elif archive.is_file():
+            self.load_zip_path(archive,destination=notebook_dir)
+        else:
+            self.status.set("노트북 자료 없음: ZIP 불러오기를 눌러 자료를 선택해.")
+
     def load_folder(self):
         folder=filedialog.askdirectory(title="BOJ Notebook 폴더 선택")
         if folder:self.load_path(Path(folder))
 
     def load_zip(self):
         filename=filedialog.askopenfilename(filetypes=[("ZIP","*.zip")])
-        if not filename:return
+        if filename:self.load_zip_path(Path(filename))
+
+    def load_zip_path(self,filename,destination=None):
+        filename=Path(filename)
         def worker():
             try:
-                dest,errors=import_zip(Path(filename)); found,scan_errors=scan(dest)
+                extracted,errors=import_zip(filename)
+                dest=extracted
+                if destination is not None:
+                    target=Path(destination)
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    if target.exists():
+                        raise FileExistsError(f"대상 폴더가 이미 존재함: {target}")
+                    shutil.move(str(extracted),str(target))
+                    dest=target
+                found,scan_errors=scan(dest)
                 self.events.put(("scan",(found,errors+scan_errors,dest)))
             except Exception as exc:self.events.put(("fatal",str(exc)))
-        self.status.set("ZIP 압축 해제 및 Notebook 탐색 중...")
+        self.status.set(f"ZIP 압축 해제 및 Notebook 탐색 중: {filename.name}")
         threading.Thread(target=worker,daemon=True).start()
 
     def load_path(self,path):
