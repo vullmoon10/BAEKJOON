@@ -41,7 +41,7 @@ from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -578,6 +578,10 @@ def git_publish_notebook(path: Path, problem_id: str):
     branch = call(["branch","--show-current"])
     if not branch:
         raise RuntimeError("detached HEAD 상태라 브랜치에 반영할 수 없음")
+    if branch != "rea/boj-local-judge":
+        raise RuntimeError(
+            f"보호 정책: rea/boj-local-judge 브랜치에서만 자동 반영 가능 (현재: {branch})"
+        )
     call(["remote","get-url","origin"])
     call(["add","--",relative],cwd=root)
     staged = subprocess.run([git,"-C",str(root),"diff","--cached","--quiet","--",relative])
@@ -870,6 +874,14 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                 kernel32.CloseHandle(job)
 
 
+def should_publish(verdict, sync_enabled, saved_hash, code):
+    """Only the exact saved source that passed every local test may be published."""
+    return bool(
+        sync_enabled and verdict == "AC" and saved_hash
+        and saved_hash == digest(code)
+    )
+
+
 def judge(code, cases, time_limit, memory_mb, output_mb, strict=False):
     if not code.strip():
         return "CE","풀이 코드가 비어 있음",0.0,[]
@@ -973,6 +985,17 @@ def self_test():
     sample_ok &= parser.samples.get(("output",2))=="&"
     ok &= sample_ok
     print(("PASS" if sample_ok else "FAIL"),"BOJ public sample HTML parser")
+    publish_tests = [
+        ("AC saved",should_publish("AC",True,digest("print(1)"),"print(1)"),True),
+        ("WA blocked",should_publish("WA",True,digest("print(1)"),"print(1)"),False),
+        ("unsaved blocked",should_publish("AC",True,"","print(1)"),False),
+        ("stale source blocked",should_publish("AC",True,digest("print(1)"),"print(2)"),False),
+        ("sync disabled",should_publish("AC",False,digest("print(1)"),"print(1)"),False),
+    ]
+    for name,got,want in publish_tests:
+        passed = got == want
+        ok &= passed
+        print(("PASS" if passed else "FAIL"),"GitHub publish gate:",name)
     # Notebook regression tests: import/scan 572 files, safe save, corrupt input,
     # ZIP ingestion, and SQLite persistence across Database instances.
     original_data_dir = data_dir
@@ -1414,9 +1437,9 @@ class REAWindow:
                     self.db.update_code(pid,code); self.db.record(pid,v,detail,elapsed,rows); self.refresh()
                     # Never publish an untested or failing notebook. Only the exact
                     # saved version that earned AC is eligible for GitHub sync.
-                    if (v=="AC" and self.git_sync.get()
-                        and self.publishable_hashes.get(pid)==digest(code)
-                        and pid not in self.publishing):
+                    if (should_publish(
+                        v,self.git_sync.get(),self.publishable_hashes.get(pid),code
+                    ) and pid not in self.publishing):
                         self.publishing.add(pid)
                         def publish(target_id=pid,target_path=self.db.problem(pid)["path"]):
                             try:
