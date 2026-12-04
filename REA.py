@@ -36,10 +36,12 @@ from pathlib import Path, PurePosixPath
 from tkinter import filedialog, messagebox, ttk
 from typing import Optional
 import webbrowser
+from html.parser import HTMLParser
+from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -387,6 +389,59 @@ def import_zip(path: Path):
             except Exception as exc: errors.append((item.filename,str(exc)))
     if count==0 and not errors: errors.append((str(path),"ZIP 안에 ipynb 파일이 없음"))
     return dest,errors
+
+
+class BOJSampleParser(HTMLParser):
+    """Extract public sample input/output blocks from a BOJ problem page."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.samples = {}
+        self.current = None
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "pre":
+            attrs = dict(attrs)
+            match = re.fullmatch(r"sample-(input|output)-(\\d+)",attrs.get("id",""))
+            if match:
+                self.current = (match.group(1),int(match.group(2)))
+                self.parts = []
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "pre" and self.current is not None:
+            self.samples[self.current] = "".join(self.parts)
+            self.current = None
+            self.parts = []
+
+
+def fetch_boj_samples(problem_url, timeout=15):
+    """Fetch paired public examples only; never submits code or accesses hidden tests."""
+    match = re.search(r"https?://(?:www\\.)?acmicpc\\.net/problem/(\\d+)",problem_url)
+    if not match:
+        raise ValueError("올바른 BOJ 문제 URL이 아니야.")
+    url = f"https://www.acmicpc.net/problem/{match.group(1)}"
+    request = Request(url,headers={"User-Agent":"Mozilla/5.0 REA-local-study/0.3"})
+    with urlopen(request,timeout=timeout) as response:
+        raw = response.read(8*1024*1024+1)
+        if len(raw)>8*1024*1024:
+            raise ValueError("BOJ 페이지가 너무 커서 중단했어.")
+        charset = response.headers.get_content_charset() or "utf-8"
+    parser = BOJSampleParser()
+    parser.feed(raw.decode(charset,errors="replace"))
+    pairs=[]
+    indexes=sorted({i for kind,i in parser.samples})
+    for index in indexes:
+        inp=parser.samples.get(("input",index))
+        out=parser.samples.get(("output",index))
+        if inp is not None and out is not None:
+            pairs.append((f"예제 {index}",inp,out))
+    if not pairs:
+        raise ValueError("페이지에서 공개 예제 입출력을 찾지 못했어.")
+    return pairs
 
 
 def write_notebook_solution(problem, code):
@@ -972,6 +1027,7 @@ class REAWindow:
         ttk.Button(bar,text="직접 추가",command=self.add_case).pack(side="left")
         ttk.Button(bar,text=".in/.out 1쌍",command=self.import_case).pack(side="left",padx=5)
         ttk.Button(bar,text="폴더 일괄 가져오기",command=self.import_case_folder).pack(side="left")
+        ttk.Button(bar,text="BOJ 공개 예제",command=self.import_boj_samples).pack(side="left",padx=5)
         ttk.Button(bar,text="선택 삭제",command=self.delete_case).pack(side="left",padx=5)
         self.history=tk.Text(history_tab,state="disabled",wrap="word"); self.history.pack(fill="both",expand=True)
         bottom=ttk.Frame(self.root,padding=8); bottom.pack(fill="x")
@@ -1068,6 +1124,18 @@ class REAWindow:
             messagebox.showwarning("일부 파일 건너뜀",
                 f"가져옴: {imported}개\n짝이 없는 .out: {len(missing)}개\n오류: {len(errors)}개\n"+
                 "\n".join(missing[:8]+errors[:8]))
+
+    def import_boj_samples(self):
+        if not self.selected:return
+        p=self.db.problem(self.selected)
+        self.status.set(f"{self.selected}: BOJ 공개 예제 가져오는 중...")
+        def worker():
+            try:
+                pairs=fetch_boj_samples(p["url"])
+                self.events.put(("samples_imported",(self.selected,pairs,None)))
+            except Exception as exc:
+                self.events.put(("samples_imported",(self.selected,[],str(exc))))
+        threading.Thread(target=worker,daemon=True).start()
 
     def delete_case(self):
         if not self.selected:return
@@ -1225,6 +1293,16 @@ class REAWindow:
                         self.result.set(f"{v} · {detail} · {elapsed:.3f}s")
                         self.refresh_cases(); self.refresh_history()
                     self.status.set(f"{pid}: {v}")
+                elif kind=="samples_imported":
+                    pid,pairs,error=data
+                    if error:
+                        self.status.set(f"{pid}: 공개 예제 가져오기 실패")
+                        messagebox.showwarning("BOJ 공개 예제",error)
+                    elif self.db.problem(pid):
+                        for name,inp,out in pairs:
+                            self.db.add_case(pid,name,inp,out)
+                        if self.selected==pid:self.refresh_cases()
+                        self.status.set(f"{pid}: 공개 예제 {len(pairs)}개 가져옴")
                 elif kind=="published":
                     pid,result,error=data
                     if error:
