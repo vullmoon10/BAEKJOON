@@ -1,0 +1,33 @@
+name: REA regression tests
+
+on:
+  push:
+    branches: [rea/standalone-app]
+    paths:
+      - "REA.py"
+      - ".github/workflows/rea-selftest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    name: Python ${{ matrix.python }} · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Syntax check
+        run: python -m py_compile REA.py
+      - name: REA self-tests
+        run: python REA.py --self-test
