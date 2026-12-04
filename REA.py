@@ -287,6 +287,12 @@ def notebook_info(raw: bytes, path: str):
         ))
         if match:
             problem_id = match.group(1)
+    if not problem_id and url:
+        match = re.search(r"/problem/(\d+)",url)
+        if match:
+            problem_id = match.group(1)
+    if not problem_id and re.fullmatch(r"\d{1,7}",Path(path).stem):
+        problem_id = Path(path).stem
     if not problem_id:
         match = re.search(r"(?:acmicpc\.net/problem/|BOJ[-_ ]?)(\d{1,7})",Path(path).name,re.I)
         if match:
