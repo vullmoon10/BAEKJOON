@@ -38,6 +38,7 @@ from typing import Optional
 import webbrowser
 from html.parser import HTMLParser
 from urllib.request import Request, urlopen
+from urllib.parse import quote
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
@@ -498,6 +499,76 @@ def fetch_boj_samples(problem_url, timeout=15):
         raise ValueError("페이지에서 공개 예제 입출력을 찾지 못했어.")
     return pairs
 
+
+
+def search_boj_problems(query, limit=30, timeout=15):
+    """Search public BOJ problem metadata through solved.ac; no login required."""
+    query = str(query or "").strip()
+    if not query:
+        raise ValueError("검색어를 입력해줘.")
+    url = "https://solved.ac/api/v3/search/problem?query=" + quote(query) + "&page=1"
+    request = Request(url, headers={
+        "User-Agent": "REA-local-study/0.8.0",
+        "Accept": "application/json",
+    })
+    with urlopen(request, timeout=timeout) as response:
+        raw = response.read(4 * 1024 * 1024 + 1)
+        if len(raw) > 4 * 1024 * 1024:
+            raise ValueError("검색 결과가 너무 커서 중단했어.")
+    payload = json.loads(raw.decode("utf-8"))
+    items = payload.get("items", []) if isinstance(payload, dict) else []
+    results = []
+    for item in items[:max(1, min(int(limit), 50))]:
+        if not isinstance(item, dict) or not item.get("problemId"):
+            continue
+        pid = str(item["problemId"])
+        if not re.fullmatch(r"\\d{1,7}", pid):
+            continue
+        results.append({
+            "id": pid,
+            "title": str(item.get("titleKo") or item.get("title") or f"문제 {pid}"),
+            "level": int(item.get("level") or 0),
+            "url": f"https://www.acmicpc.net/problem/{pid}",
+        })
+    return results
+
+
+def create_problem_notebook(problem, root: Path):
+    """Create a minimal editable ipynb for a searched BOJ problem."""
+    root.mkdir(parents=True, exist_ok=True)
+    pid = str(problem["id"])
+    safe_title = re.sub(r"[^0-9A-Za-z가-힣._-]+", "_", problem["title"]).strip("._")[:80]
+    path = root / f"{pid}_{safe_title or 'problem'}.ipynb"
+    if path.exists():
+        path = root / f"{pid}.ipynb"
+    if path.exists():
+        raise FileExistsError(f"이미 노트북 파일이 있어: {path}")
+    doc = {
+        "cells": [
+            {
+                "cell_type": "markdown", "metadata": {},
+                "source": [f"# {pid}. {problem['title']}\\n", "\\n",
+                           f"문제 링크: {problem['url']}\\n"],
+            },
+            {
+                "cell_type": "code", "execution_count": None,
+                "metadata": {"tags": ["solution"]}, "outputs": [],
+                "source": ["# 여기에 풀이 코드를 작성하세요\\n"],
+            },
+        ],
+        "metadata": {
+            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            "language_info": {"name": "python", "version": "3"},
+            "problem_id": pid,
+        },
+        "nbformat": 4, "nbformat_minor": 5,
+    }
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+    return {
+        "id": pid, "title": problem["title"], "url": problem["url"],
+        "path": str(path), "code": "# 여기에 풀이 코드를 작성하세요\\n",
+        "hash": digest("# 여기에 풀이 코드를 작성하세요\\n"), "cell_index": 1,
+    }
 
 def prepare_boj_form(problem_id, code, notify=None, timeout=180):
     """Open a persistent local browser profile and prefill BOJ's submission form.
@@ -1174,6 +1245,7 @@ class REAWindow:
         ttk.Label(top,text="REA",font=("Segoe UI",22,"bold")).pack(side="left")
         ttk.Label(top,text=f"{FULL_NAME} · BOJ Notebook Local Judge").pack(side="left",padx=12)
         ttk.Button(top,text="전체 채점",command=self.grade_all).pack(side="right",padx=3)
+        ttk.Button(top,text="BOJ 문제 검색·추가",command=self.search_boj_dialog).pack(side="right",padx=3)
         ttk.Button(top,text="폴더 불러오기",command=self.load_folder).pack(side="right",padx=3)
         ttk.Button(top,text="ZIP 불러오기",command=self.load_zip).pack(side="right",padx=3)
         pan=ttk.Panedwindow(self.root,orient="horizontal")
@@ -1221,6 +1293,66 @@ class REAWindow:
             command=lambda:self.db.set_setting("auto",self.auto.get())).pack(side="right",padx=10)
         ttk.Checkbutton(bottom,text="엄격 비교",variable=self.strict,
             command=lambda:self.db.set_setting("strict",self.strict.get())).pack(side="right",padx=10)
+
+
+    def search_boj_dialog(self):
+        win=tk.Toplevel(self.root); win.title("BOJ 문제 검색 및 추가"); win.geometry("760x520")
+        win.transient(self.root)
+        self.problem_search_window=win; self.problem_search_results=[]
+        top=ttk.Frame(win,padding=10); top.pack(fill="x")
+        query=tk.StringVar()
+        entry=ttk.Entry(top,textvariable=query); entry.pack(side="left",fill="x",expand=True)
+        status=tk.StringVar(value="문제 제목, 번호 또는 solved.ac 검색 문법으로 검색해.")
+        ttk.Label(win,textvariable=status).pack(fill="x",padx=10)
+        tree=ttk.Treeview(win,columns=("id","title","level"),show="headings")
+        for col,label,width in (("id","문제 번호",90),("title","문제 제목",480),("level","난이도",100)):
+            tree.heading(col,text=label); tree.column(col,width=width,anchor="w")
+        tree.pack(fill="both",expand=True,padx=10,pady=8)
+        self.problem_search_tree=tree
+        def search():
+            term=query.get().strip()
+            if not term:
+                messagebox.showinfo("문제 검색","검색어를 입력해줘.",parent=win); return
+            status.set("solved.ac에서 문제 검색 중...")
+            def worker():
+                try:
+                    found=search_boj_problems(term)
+                    self.events.put(("problem_search",(found,None)))
+                except Exception as exc:
+                    self.events.put(("problem_search",([],str(exc))))
+            threading.Thread(target=worker,daemon=True).start()
+        def add_selected():
+            selection=tree.selection()
+            if not selection:return
+            pid=selection[0]
+            problem=next((x for x in self.problem_search_results if x["id"]==pid),None)
+            if not problem:return
+            existing=self.db.problem(pid)
+            if existing:
+                messagebox.showinfo("이미 추가된 문제",f"{pid}번은 이미 목록에 있어.",parent=win)
+                self.tree.selection_set(pid); self.tree.focus(pid); self.select()
+                return
+            root=self.root_path
+            if root is None or not Path(root).is_dir() or Path(root).parent.name=="imports":
+                root=data_dir()/"notebooks"
+            try:
+                record=create_problem_notebook(problem,Path(root))
+                self.db.put_problem(record)
+                self.root_path=Path(root)
+                self.start_watch(self.root_path)
+                self.refresh()
+                self.tree.selection_set(pid); self.tree.focus(pid); self.select()
+                status.set(f"{pid}번 문제를 노트북으로 추가했어.")
+                messagebox.showinfo("문제 추가 완료",
+                    f"{pid}. {problem['title']}\\n\\n저장 위치:\\n{record['path']}",parent=win)
+            except Exception as exc:
+                messagebox.showerror("문제 추가 실패",str(exc),parent=win)
+        ttk.Button(top,text="검색",command=search).pack(side="left",padx=6)
+        bottom=ttk.Frame(win,padding=10); bottom.pack(fill="x")
+        ttk.Button(bottom,text="선택한 문제 추가",command=add_selected).pack(side="right")
+        ttk.Button(bottom,text="닫기",command=win.destroy).pack(side="right",padx=6)
+        entry.bind("<Return>",lambda _event:search())
+        entry.focus_set()
 
     def refresh(self):
         q=self.query.get().lower().strip()
@@ -1540,6 +1672,24 @@ class REAWindow:
                     else:
                         self.status.set(f"{pid}: BOJ 제출 양식 준비 완료")
                         messagebox.showinfo("BOJ 제출 준비",msg)
+                elif kind=="problem_search":
+                    found,error=data
+                    win=getattr(self,"problem_search_window",None)
+                    tree=getattr(self,"problem_search_tree",None)
+                    if win is not None and win.winfo_exists() and tree is not None:
+                        for item in tree.get_children(): tree.delete(item)
+                        self.problem_search_results=found
+                        if error:
+                            messagebox.showwarning("BOJ 문제 검색",error,parent=win)
+                        else:
+                            for p in found:
+                                level=(f"레벨 {p['level']}" if p["level"] else "미분류")
+                                tree.insert("","end",iid=p["id"],values=(p["id"],p["title"],level))
+                            status_text=(f"검색 결과 {len(found)}개" if found else "검색 결과가 없어.")
+                            for child in win.winfo_children():
+                                if isinstance(child,ttk.Label):
+                                    try: child.configure(text=status_text)
+                                    except tk.TclError: pass
                 elif kind=="samples_imported":
                     pid,pairs,error=data
                     if error:
