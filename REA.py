@@ -1104,6 +1104,12 @@ class REAWindow:
         self.root.mainloop()
 
 def main():
+    # Keep Korean diagnostics readable on Windows terminals that default to cp1252/cp949.
+    for stream in (sys.stdout,sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8",errors="replace")
+        except (AttributeError,OSError):
+            pass
     parser=argparse.ArgumentParser(description=f"{APP} — {FULL_NAME}")
     parser.add_argument("--self-test",action="store_true",help="Run local judge smoke tests")
     parser.add_argument("--scan",type=Path,help="Scan a notebook folder without opening GUI")
