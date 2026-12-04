@@ -5,12 +5,12 @@ on:
     branches: ["rea/standalone-app"]
     paths:
       - "REA.py"
-      - "tests/test_rea_standalone.py"
+      - "tests/**"
       - ".github/workflows/rea-standalone.yml"
   pull_request:
     paths:
       - "REA.py"
-      - "tests/test_rea_standalone.py"
+      - "tests/**"
       - ".github/workflows/rea-standalone.yml"
   workflow_dispatch:
 
