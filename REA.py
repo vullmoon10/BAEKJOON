@@ -657,8 +657,11 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                 stderr = stderr_file.read(4000).decode("utf-8",errors="replace")
                 code_rc = process.returncode
                 if code_rc:
-                    if "MemoryError" in stderr:
+                    lower_error = stderr.lower()
+                    if "memoryerror" in lower_error:
                         return "MLE",stderr,elapsed,None
+                    if "file too large" in lower_error or "errno 27" in lower_error:
+                        return "OLE",stderr or "output file size limit exceeded",elapsed,None
                     if os.name != "nt" and code_rc == -getattr(signal,"SIGXFSZ",25):
                         return "OLE","출력 파일 크기 제한 초과",elapsed,None
                     if os.name != "nt" and code_rc == -getattr(signal,"SIGXCPU",24):
@@ -760,7 +763,10 @@ def self_test():
         result=judge(code,[{"name":"test","input":stdin,"expected":expected}],tl,256,1)
         got=result[0]
         passed=got==want; ok &= passed
-        print(("PASS" if passed else "FAIL"),name,"expected",want,"got",got,"detail",result[1])
+        diagnostic = result[1]
+        if not passed and result[3]:
+            diagnostic += " | actual=" + repr(result[3][0].get("actual",""))[:500]
+        print(("PASS" if passed else "FAIL"),name,"expected",want,"got",got,"detail",diagnostic)
     got=judge("print(1)",[],1.5,256,1)[0]; passed=got=="NO_TEST_DATA"; ok &= passed
     print(("PASS" if passed else "FAIL"),"no test data",got)
     sample=[{"name":"spaces","input":"","expected":"1  2\n"}]
