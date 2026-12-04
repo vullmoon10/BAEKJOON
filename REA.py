@@ -41,7 +41,7 @@ from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -318,6 +318,39 @@ def notebook_info(raw: bytes, path: str):
     }
 
 
+def _read_catalog(root: Path):
+    """Read the generated REA catalog schema and index problem metadata by BOJ ID."""
+    path = root / "catalog.json"
+    if not path.is_file():
+        return {}, []
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(catalog,dict) or not isinstance(catalog.get("steps"),list):
+            raise ValueError("catalog.json 형식이 올바르지 않음: steps 배열이 필요함")
+        index = {}
+        for step in catalog["steps"]:
+            if not isinstance(step,dict):
+                continue
+            for problem in step.get("problems",[]):
+                if not isinstance(problem,dict):
+                    continue
+                pid = str(problem.get("problem_id","")).strip()
+                if not re.fullmatch(r"\d{1,7}",pid):
+                    continue
+                index[pid] = {
+                    "title":str(problem.get("title") or "").strip(),
+                    "url":str(problem.get("url") or "").strip(),
+                }
+        warnings = []
+        declared = catalog.get("problem_count")
+        if isinstance(declared,int) and declared != len(index):
+            warnings.append((str(path),
+                f"catalog problem_count({declared})와 실제 항목 수({len(index)})가 다름"))
+        return index,warnings
+    except Exception as exc:
+        return {},[(str(path),f"catalog.json 읽기 실패: {exc}")]
+
+
 def scan(root: Path):
     if not root.exists() or not root.is_dir():
         raise ValueError(f"Not a folder: {root}")
@@ -354,8 +387,23 @@ def scan(root: Path):
             except Exception as exc:
                 errors.append((str(path),str(exc)))
     found = list(found_by_id.values())
+    catalog,catalog_warnings = _read_catalog(root)
+    errors.extend(catalog_warnings)
     for item in found:
+        metadata = catalog.get(item["id"])
+        if metadata:
+            if metadata.get("title"):
+                item["title"] = metadata["title"]
+            if metadata.get("url") and re.fullmatch(
+                r"https?://(?:www\.)?acmicpc\.net/problem/\d+",
+                metadata["url"]
+            ):
+                item["url"] = metadata["url"]
         item.pop("_score",None)
+    missing = sorted(set(catalog)-{item["id"] for item in found},key=lambda x:(int(x),x))
+    if missing:
+        errors.append((str(root/"catalog.json"),
+            f"카탈로그에는 있지만 노트북이 없는 문제 {len(missing)}개"))
     found.sort(key=lambda p:(int(p["id"]),p["id"]))
     return found,errors
 
@@ -944,6 +992,18 @@ def self_test():
                 ],
                 "metadata":{"problem_id":"1000"},"nbformat":4,"nbformat_minor":5
             }
+            catalog = {
+                "source":"boj","problem_count":572,
+                "steps":[{"step_id":1,"title":"입출력","url":"https://www.acmicpc.net/step/1",
+                    "problems":[{"problem_id":str(number),
+                        "title":f"Catalog Problem {number}",
+                        "url":f"https://www.acmicpc.net/problem/{number}",
+                        "step_id":1,"step_title":"입출력"}
+                        for number in range(1000,1572)]}]
+            }
+            (notebook_root/"catalog.json").write_text(
+                json.dumps(catalog,ensure_ascii=False),encoding="utf-8"
+            )
             for number in range(1000,1572):
                 item = dict(template)
                 item["metadata"] = {"problem_id":str(number)}
@@ -952,7 +1012,10 @@ def self_test():
                 )
             (notebook_root/"broken.ipynb").write_text("{not valid json",encoding="utf-8")
             found,errors = scan(notebook_root)
-            passed = len(found)==572 and any("Invalid notebook JSON" in msg for _,msg in errors)
+            catalog_applied = next(x for x in found if x["id"]=="1000")
+            passed = (len(found)==572
+                      and any("Invalid notebook JSON" in msg for _,msg in errors)
+                      and catalog_applied["title"]=="Catalog Problem 1000")
             ok &= passed
             print(("PASS" if passed else "FAIL"),"572 notebook scan + corrupt notebook",
                   f"found={len(found)} errors={len(errors)}")
