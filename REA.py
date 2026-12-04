@@ -522,7 +522,7 @@ def search_boj_problems(query, limit=30, timeout=15):
         if not isinstance(item, dict) or not item.get("problemId"):
             continue
         pid = str(item["problemId"])
-        if not re.fullmatch(r"\\d{1,7}", pid):
+        if not re.fullmatch(r"\d{1,7}", pid):
             continue
         results.append({
             "id": pid,
@@ -547,13 +547,13 @@ def create_problem_notebook(problem, root: Path):
         "cells": [
             {
                 "cell_type": "markdown", "metadata": {},
-                "source": [f"# {pid}. {problem['title']}\\n", "\\n",
-                           f"문제 링크: {problem['url']}\\n"],
+                "source": [f"# {pid}. {problem['title']}\n", "\n",
+                           f"문제 링크: {problem['url']}\n"],
             },
             {
                 "cell_type": "code", "execution_count": None,
                 "metadata": {"tags": ["solution"]}, "outputs": [],
-                "source": ["# 여기에 풀이 코드를 작성하세요\\n"],
+                "source": ["# 여기에 풀이 코드를 작성하세요\n"],
             },
         ],
         "metadata": {
@@ -563,11 +563,11 @@ def create_problem_notebook(problem, root: Path):
         },
         "nbformat": 4, "nbformat_minor": 5,
     }
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {
         "id": pid, "title": problem["title"], "url": problem["url"],
-        "path": str(path), "code": "# 여기에 풀이 코드를 작성하세요\\n",
-        "hash": digest("# 여기에 풀이 코드를 작성하세요\\n"), "cell_index": 1,
+        "path": str(path), "code": "# 여기에 풀이 코드를 작성하세요\n",
+        "hash": digest("# 여기에 풀이 코드를 작성하세요\n"), "cell_index": 1,
     }
 
 def prepare_boj_form(problem_id, code, notify=None, timeout=180):
@@ -1303,6 +1303,7 @@ class REAWindow:
         query=tk.StringVar()
         entry=ttk.Entry(top,textvariable=query); entry.pack(side="left",fill="x",expand=True)
         status=tk.StringVar(value="문제 제목, 번호 또는 solved.ac 검색 문법으로 검색해.")
+        self.problem_search_status=status
         ttk.Label(win,textvariable=status).pack(fill="x",padx=10)
         tree=ttk.Treeview(win,columns=("id","title","level"),show="headings")
         for col,label,width in (("id","문제 번호",90),("title","문제 제목",480),("level","난이도",100)):
@@ -1680,16 +1681,13 @@ class REAWindow:
                         for item in tree.get_children(): tree.delete(item)
                         self.problem_search_results=found
                         if error:
+                            self.problem_search_status.set("검색 실패")
                             messagebox.showwarning("BOJ 문제 검색",error,parent=win)
                         else:
                             for p in found:
                                 level=(f"레벨 {p['level']}" if p["level"] else "미분류")
                                 tree.insert("","end",iid=p["id"],values=(p["id"],p["title"],level))
-                            status_text=(f"검색 결과 {len(found)}개" if found else "검색 결과가 없어.")
-                            for child in win.winfo_children():
-                                if isinstance(child,ttk.Label):
-                                    try: child.configure(text=status_text)
-                                    except tk.TclError: pass
+                            self.problem_search_status.set(f"검색 결과 {len(found)}개" if found else "검색 결과가 없어.")
                 elif kind=="samples_imported":
                     pid,pairs,error=data
                     if error:
