@@ -479,9 +479,23 @@ def git_publish_notebook(path: Path, problem_id: str):
     return f"GitHub 반영 완료: {branch}"
 
 
-def _limits(memory_mb, time_limit, output_mb):
+def _current_vms_bytes():
+    """Read current virtual address-space size where procfs is available."""
+    try:
+        pages = int(Path("/proc/self/statm").read_text().split()[0])
+        return pages * int(os.sysconf("SC_PAGE_SIZE"))
+    except (OSError,ValueError,IndexError,AttributeError):
+        return 0
+
+
+def _limits(memory_mb, time_limit, output_mb, baseline_vms=0):
     import resource
-    memory = int(memory_mb)*1024*1024
+    # RLIMIT_AS applies to the whole Python interpreter, not just user objects.
+    # Add the parent interpreter's inherited VMS so the configured limit measures
+    # the contestant process's additional address-space budget.
+    memory = int(memory_mb)*1024*1024 + max(0,int(baseline_vms))
+    if not baseline_vms:
+        memory += 64*1024*1024
     output = int(output_mb)*1024*1024
     cpu = max(1,math.ceil(float(time_limit)))
     resource.setrlimit(resource.RLIMIT_AS,(memory,memory))
@@ -641,7 +655,10 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                 if os.name == "nt":
                     kwargs["creationflags"] = getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0)
                 else:
-                    kwargs["preexec_fn"] = lambda:_limits(memory_mb,time_limit,output_mb)
+                    baseline_vms = _current_vms_bytes()
+                    kwargs["preexec_fn"] = lambda:_limits(
+                        memory_mb,time_limit,output_mb,baseline_vms
+                    )
                     kwargs["start_new_session"] = True
                 process = subprocess.Popen(
                     [sys.executable,"-X","utf8","-I",str(script)],stdin=stdin_file,
@@ -803,6 +820,7 @@ class Watcher(threading.Thread):
 
 
 def self_test():
+    global data_dir
     tests=[
         ("A+B AC","a,b=map(int,input().split());print(a+b)","2 3\n","5\n","AC",1.5),
         ("A+B WA","a,b=map(int,input().split());print(a-b)","2 3\n","5\n","WA",1.5),
