@@ -402,7 +402,7 @@ class BOJSampleParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag.lower() == "pre":
             attrs = dict(attrs)
-            match = re.fullmatch(r"sample-(input|output)-(\\d+)",attrs.get("id",""))
+            match = re.fullmatch(r"sample-(input|output)-(\d+)",attrs.get("id",""))
             if match:
                 self.current = (match.group(1),int(match.group(2)))
                 self.parts = []
@@ -420,7 +420,7 @@ class BOJSampleParser(HTMLParser):
 
 def fetch_boj_samples(problem_url, timeout=15):
     """Fetch paired public examples only; never submits code or accesses hidden tests."""
-    match = re.search(r"https?://(?:www\\.)?acmicpc\\.net/problem/(\\d+)",problem_url)
+    match = re.search(r"https?://(?:www\.)?acmicpc\.net/problem/(\d+)",problem_url)
     if not match:
         raise ValueError("올바른 BOJ 문제 URL이 아니야.")
     url = f"https://www.acmicpc.net/problem/{match.group(1)}"
