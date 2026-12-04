@@ -45,3 +45,21 @@ def test_step5_merge_adds_only_missing_problem_ids(tmp_path):
     assert len(merged) == 10
     ids = {notebook_info(p.read_bytes(), str(p))["id"] for p in merged}
     assert ids == STEP5 - {"27866"}
+
+
+
+def test_step5_merge_registers_stage_in_main_catalog(tmp_path):
+    source = Path(__file__).resolve().parents[1] / "BOJ-Study-Step-05"
+    destination = tmp_path / "BOJ_Study"
+    destination.mkdir()
+    (destination / "catalog.json").write_text(json.dumps({
+        "problem_count": 0, "steps": []
+    }), encoding="utf-8")
+
+    merge_official_step5(source, destination)
+
+    catalog = json.loads((destination / "catalog.json").read_text(encoding="utf-8"))
+    step5 = next(step for step in catalog["steps"] if step["step_id"] == 5)
+    assert step5["title"] == "문법 5. 문자열"
+    assert len(step5["problems"]) == 11
+    assert catalog["problem_count"] == 11
