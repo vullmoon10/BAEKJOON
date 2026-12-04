@@ -826,6 +826,76 @@ def self_test():
     exact=judge("print('1 2')",sample,1.5,256,1,True)[0]
     passed=token=="AC" and exact=="WA"; ok &= passed
     print(("PASS" if passed else "FAIL"),"strict/token comparison",token,exact)
+    # Notebook regression tests: import/scan 572 files, safe save, corrupt input,
+    # ZIP ingestion, and SQLite persistence across Database instances.
+    original_data_dir = data_dir
+    try:
+        with tempfile.TemporaryDirectory(prefix="rea-selftest-") as temp:
+            temp_path = Path(temp)
+            data_root = temp_path / "appdata"
+            data_root.mkdir()
+            data_dir = lambda: data_root
+
+            notebook_root = temp_path / "notebooks"
+            notebook_root.mkdir()
+            template = {
+                "cells": [
+                    {"cell_type":"markdown","metadata":{},"source":["# 1000. Test Problem\n"]},
+                    {"cell_type":"code","execution_count":None,
+                     "metadata":{"tags":["solution"]},"outputs":[],"source":["print('old')\n"]}
+                ],
+                "metadata":{"problem_id":"1000"},"nbformat":4,"nbformat_minor":5
+            }
+            for number in range(1000,1572):
+                item = dict(template)
+                item["metadata"] = {"problem_id":str(number)}
+                (notebook_root/f"{number}.ipynb").write_text(
+                    json.dumps(item),encoding="utf-8"
+                )
+            (notebook_root/"broken.ipynb").write_text("{not valid json",encoding="utf-8")
+            found,errors = scan(notebook_root)
+            passed = len(found)==572 and any("Invalid notebook JSON" in msg for _,msg in errors)
+            ok &= passed
+            print(("PASS" if passed else "FAIL"),"572 notebook scan + corrupt notebook",
+                  f"found={len(found)} errors={len(errors)}")
+
+            p = next(x for x in found if x["id"]=="1000")
+            write_notebook_solution(p,"a,b=map(int,input().split()); print(a+b)")
+            reread = notebook_info(Path(p["path"]).read_bytes(),p["path"])
+            passed = reread["code"]=="a,b=map(int,input().split()); print(a+b)"
+            ok &= passed
+            print(("PASS" if passed else "FAIL"),"save solution into notebook cell")
+
+            archive_path = temp_path/"notebooks.zip"
+            with zipfile.ZipFile(archive_path,"w",zipfile.ZIP_DEFLATED) as archive:
+                archive.write(Path(p["path"]),arcname="1000.ipynb")
+            extracted,zip_errors = import_zip(archive_path)
+            zip_found,scan_errors = scan(extracted)
+            passed = len(zip_found)==1 and zip_found[0]["id"]=="1000"
+            ok &= passed
+            print(("PASS" if passed else "FAIL"),"ZIP import + notebook scan",
+                  f"found={len(zip_found)} errors={len(zip_errors)+len(scan_errors)}")
+
+            db = Database()
+            db.put_problem(reread)
+            db.add_case("1000","A+B","2 3\n","5\n")
+            db.record("1000","AC","1개 테스트 케이스 통과",0.01,
+                      [{"case_id":1,"name":"A+B","verdict":"AC","elapsed":0.01,
+                        "actual":"5\n","expected":"5\n"}])
+            db.close()
+            db = Database()
+            persisted = (db.problem("1000") or {}).get("verdict")=="AC"
+            persisted &= len(db.cases("1000"))==1 and len(db.history("1000"))==1
+            persisted &= len(db.case_results("1000"))==1
+            db.close()
+            ok &= persisted
+            print(("PASS" if persisted else "FAIL"),"SQLite restart persistence")
+    except Exception as exc:
+        ok = False
+        print("FAIL","notebook integration regression",f"{type(exc).__name__}: {exc}")
+    finally:
+        data_dir = original_data_dir
+
     return ok
 
 
