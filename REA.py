@@ -41,7 +41,7 @@ from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -497,6 +497,64 @@ def fetch_boj_samples(problem_url, timeout=15):
     if not pairs:
         raise ValueError("페이지에서 공개 예제 입출력을 찾지 못했어.")
     return pairs
+
+
+def prepare_boj_form(problem_id, code, timeout=180):
+    """Open a persistent local browser profile and prefill BOJ's submission form.
+
+    The user logs in through BOJ's own page and manually presses Submit.
+    This deliberately does not automate CAPTCHA or the final submission click.
+    Requires optional Playwright: pip install playwright; playwright install chromium.
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise RuntimeError(
+            "브라우저 자동 입력 기능에는 Playwright가 필요해. "
+            "설치 후 'playwright install chromium'을 실행하거나 기본 제출 준비를 사용해."
+        ) from exc
+
+    profile = data_dir() / "boj-browser-profile"
+    profile.mkdir(parents=True,exist_ok=True)
+    url = f"https://www.acmicpc.net/submit/{int(problem_id)}"
+    with sync_playwright() as playwright:
+        context = playwright.chromium.launch_persistent_context(
+            user_data_dir=str(profile),headless=False
+        )
+        try:
+            page = context.new_page()
+            page.goto(url,wait_until="domcontentloaded",timeout=45000)
+            source = page.locator("#source, textarea[name='source'], textarea").first
+            source.wait_for(state="visible",timeout=int(timeout)*1000)
+
+            language_selected = False
+            for select in page.locator("select").all():
+                try:
+                    options = select.locator("option").all()
+                    for option in options:
+                        label = (option.inner_text() or "").strip().lower()
+                        value = option.get_attribute("value")
+                        if value and "python 3" in label and "pypy" not in label:
+                            select.select_option(value=value)
+                            language_selected = True
+                            break
+                    if language_selected:
+                        break
+                except Exception:
+                    continue
+
+            source.fill(code)
+            return_message = (
+                "BOJ 제출 양식을 열고 코드를 입력했어. "
+                + ("Python 3 언어도 선택했어. " if language_selected else
+                   "언어 선택은 직접 확인해 줘. ")
+                + "코드와 문제 번호를 확인한 뒤 BOJ 페이지에서 직접 제출 버튼을 눌러."
+            )
+            # Keep the browser open for the user's final review and manual submit.
+            page.wait_for_event("close",timeout=0)
+            return return_message
+        finally:
+            context.close()
 
 
 def write_notebook_solution(problem, code):
@@ -1312,25 +1370,43 @@ class REAWindow:
 
     def prepare_boj_submission(self):
         if not self.selected:return
-        p=self.db.problem(self.selected)
+        pid=self.selected
         code=self.code.get("1.0","end-1c")
         if not code.strip():
             messagebox.showwarning("BOJ 제출","제출할 풀이 코드가 비어 있어.")
             return
         if not messagebox.askyesno(
             "BOJ 제출 확인",
-            f"{self.selected}번 문제 제출 페이지를 열고 코드를 복사할까?\n\n"
-            "실제 제출 버튼은 BOJ 페이지에서 직접 눌러야 해."
+            f"{pid}번 문제의 제출 양식을 준비할까?\\n\\n"
+            "BOJ 로그인은 공식 브라우저 화면에서 직접 진행하고, "
+            "최종 제출 버튼도 직접 눌러야 해."
         ):
             return
         try:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(code)
-            self.root.update()
-            webbrowser.open(f"https://www.acmicpc.net/submit/{self.selected}")
-            self.status.set("코드를 클립보드에 복사했어. BOJ 제출 페이지에서 붙여넣고 직접 제출해.")
-        except Exception as exc:
-            messagebox.showerror("BOJ 제출 준비 실패",str(exc))
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(code)
+                self.root.update()
+                webbrowser.open(f"https://www.acmicpc.net/submit/{pid}")
+                self.status.set(
+                    "코드를 복사하고 BOJ 제출 페이지를 열었어. "
+                    "Playwright가 설치되면 양식 자동 입력도 사용할 수 있어."
+                )
+                return
+            except Exception as exc:
+                messagebox.showerror("BOJ 제출 준비 실패",str(exc))
+                return
+        self.status.set(f"{pid}: BOJ 브라우저 제출 양식 준비 중...")
+        def worker():
+            try:
+                # The browser stays open until the user closes it.
+                msg=prepare_boj_form(pid,code)
+                self.events.put(("boj_prepared",(pid,msg,None)))
+            except Exception as exc:
+                self.events.put(("boj_prepared",(pid,None,str(exc))))
+        threading.Thread(target=worker,daemon=True).start()
 
     def save_and_grade(self):
         if not self.selected:return
@@ -1452,6 +1528,14 @@ class REAWindow:
                         self.result.set(f"{v} · {detail} · {elapsed:.3f}s")
                         self.refresh_cases(); self.refresh_history()
                     self.status.set(f"{pid}: {v}")
+                elif kind=="boj_prepared":
+                    pid,msg,error=data
+                    if error:
+                        self.status.set(f"{pid}: BOJ 제출 양식 준비 실패")
+                        messagebox.showwarning("BOJ 제출 준비",error)
+                    else:
+                        self.status.set(f"{pid}: BOJ 제출 양식 준비 완료")
+                        messagebox.showinfo("BOJ 제출 준비",msg)
                 elif kind=="samples_imported":
                     pid,pairs,error=data
                     if error:
