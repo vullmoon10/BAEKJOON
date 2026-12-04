@@ -17,7 +17,7 @@ jobs:
       - run: pytest -q
       - name: Verify bundled BOJ notebook archive
         run: |
-          python -c 'from pathlib import Path; from REA import import_zip, scan; root, errors = import_zip(Path("BOJ-Study-full.zip")); problems, warnings = scan(root); assert not errors, errors; assert len(problems) == 572, f"expected 572 unique notebooks, got {len(problems)}"; assert (root / "catalog.json").is_file(); print(f"Verified {len(problems)} notebooks and catalog.json")'
+          python -c 'from pathlib import Path; from REA import import_zip, scan; root, errors = import_zip(Path("BOJ-Study-full.zip")); problems, warnings = scan(root); files = list(root.rglob("*.ipynb")); assert not errors, errors; assert len(files) == 572, f"expected 572 notebook files, got {len(files)}"; assert len(problems) == 569, f"expected 569 unique BOJ IDs, got {len(problems)}"; assert (root / "catalog.json").is_file(); print(f"Verified {len(files)} notebook files, {len(problems)} unique BOJ IDs, and catalog.json; {len(warnings)} duplicate/catalog notices")'
       - name: Live BOJ collection smoke test
         run: |
           python -m rea.adapters.boj --output "$RUNNER_TEMP/boj-smoke" --max-steps 1 --max-problems 5
