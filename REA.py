@@ -326,6 +326,30 @@ def notebook_info(raw: bytes, path: str):
     }
 
 
+def _read_catalog_steps(root: Path):
+    """Return every declared BOJ step, including steps with no local notebooks."""
+    path = root / "catalog.json"
+    if not path.is_file():
+        return {}
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(catalog,dict) or not isinstance(catalog.get("steps"),list):
+            return {}
+        result = {}
+        for step in catalog["steps"]:
+            if not isinstance(step,dict):
+                continue
+            try:
+                step_id = int(step.get("step_id"))
+            except (TypeError, ValueError):
+                continue
+            if step_id > 0:
+                result[step_id] = str(step.get("title") or step.get("step_title") or f"{step_id}단계").strip()
+        return result
+    except Exception:
+        return {}
+
+
 def _read_catalog(root: Path):
     """Read the generated REA catalog schema and index problem metadata by BOJ ID."""
     path = root / "catalog.json"
@@ -1407,6 +1431,9 @@ class REAWindow:
             sid=p.get("step_id")
             if sid is not None:
                 steps[int(sid)]=p.get("step_title") or f"{sid}단계"
+        # Include catalog-declared steps even when no notebook is indexed locally.
+        if self.root_path and self.root_path.is_dir():
+            steps.update(_read_catalog_steps(self.root_path))
         choices=["전체 단계"]+[f"{sid}단계 · {steps[sid]}" for sid in sorted(steps)]
         if hasattr(self,"step_combo"):
             current=self.step_filter.get()
@@ -1656,10 +1683,26 @@ class REAWindow:
         threading.Thread(target=worker,daemon=True).start()
 
     def load_bundled_data(self):
-        """Load BOJ_Study if present; otherwise extract the bundled ZIP once."""
+        """Load local notebooks while refreshing catalog metadata from the bundled ZIP."""
         base=Path(__file__).resolve().parent
         notebook_dir=base/"BOJ_Study"
         archive=base/"BOJ-Study-full.zip"
+        if archive.is_file() and notebook_dir.is_dir():
+            # Refresh metadata only: preserve all user-edited notebook files.
+            try:
+                with zipfile.ZipFile(archive) as bundle:
+                    member=next(
+                        (item for item in bundle.infolist()
+                         if PurePosixPath(item.filename.replace("\\\\","/")).name.lower()=="catalog.json"),
+                        None
+                    )
+                    if member is not None:
+                        payload=bundle.read(member)
+                        target=notebook_dir/"catalog.json"
+                        if not target.is_file() or target.read_bytes()!=payload:
+                            target.write_bytes(payload)
+            except Exception as exc:
+                self.status.set(f"카탈로그 갱신 실패: {exc}")
         if notebook_dir.is_dir():
             self.load_path(notebook_dir)
         elif archive.is_file():
