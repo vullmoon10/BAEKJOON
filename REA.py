@@ -41,7 +41,7 @@ from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -499,7 +499,7 @@ def fetch_boj_samples(problem_url, timeout=15):
     return pairs
 
 
-def prepare_boj_form(problem_id, code, timeout=180):
+def prepare_boj_form(problem_id, code, notify=None, timeout=180):
     """Open a persistent local browser profile and prefill BOJ's submission form.
 
     The user logs in through BOJ's own page and manually presses Submit.
@@ -550,6 +550,8 @@ def prepare_boj_form(problem_id, code, timeout=180):
                    "언어 선택은 직접 확인해 줘. ")
                 + "코드와 문제 번호를 확인한 뒤 BOJ 페이지에서 직접 제출 버튼을 눌러."
             )
+            if notify:
+                notify(return_message)
             # Keep the browser open for the user's final review and manual submit.
             page.wait_for_event("close",timeout=0)
             return return_message
@@ -1402,8 +1404,10 @@ class REAWindow:
         def worker():
             try:
                 # The browser stays open until the user closes it.
-                msg=prepare_boj_form(pid,code)
-                self.events.put(("boj_prepared",(pid,msg,None)))
+                prepare_boj_form(
+                    pid,code,
+                    notify=lambda msg:self.events.put(("boj_prepared",(pid,msg,None)))
+                )
             except Exception as exc:
                 self.events.put(("boj_prepared",(pid,None,str(exc))))
         threading.Thread(target=worker,daemon=True).start()
