@@ -42,7 +42,7 @@ from urllib.parse import quote
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.7.1"
+VERSION = "0.8.0"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -1246,6 +1246,7 @@ class REAWindow:
         ttk.Label(top,text=f"{FULL_NAME} · BOJ Notebook Local Judge").pack(side="left",padx=12)
         ttk.Button(top,text="전체 채점",command=self.grade_all).pack(side="right",padx=3)
         ttk.Button(top,text="BOJ 문제 검색·추가",command=self.search_boj_dialog).pack(side="right",padx=3)
+        ttk.Button(top,text="자가 진단",command=self.run_self_test_gui).pack(side="right",padx=3)
         ttk.Button(top,text="폴더 불러오기",command=self.load_folder).pack(side="right",padx=3)
         ttk.Button(top,text="ZIP 불러오기",command=self.load_zip).pack(side="right",padx=3)
         pan=ttk.Panedwindow(self.root,orient="horizontal")
@@ -1294,6 +1295,24 @@ class REAWindow:
         ttk.Checkbutton(bottom,text="엄격 비교",variable=self.strict,
             command=lambda:self.db.set_setting("strict",self.strict.get())).pack(side="right",padx=10)
 
+
+
+    def run_self_test_gui(self):
+        if getattr(self,"self_test_running",False):
+            messagebox.showinfo("자가 진단","자가 진단이 이미 실행 중이야."); return
+        self.self_test_running=True
+        self.status.set("REA 자가 진단 실행 중...")
+        def worker():
+            try:
+                result=subprocess.run(
+                    [sys.executable,str(Path(__file__).resolve()),"--self-test"],
+                    capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=180
+                )
+                output=(result.stdout or "")+("\\n"+result.stderr if result.stderr else "")
+                self.events.put(("self_test_done",(result.returncode,output)))
+            except Exception as exc:
+                self.events.put(("self_test_done",(2,str(exc))))
+        threading.Thread(target=worker,daemon=True).start()
 
     def search_boj_dialog(self):
         win=tk.Toplevel(self.root); win.title("BOJ 문제 검색 및 추가"); win.geometry("760x520")
@@ -1673,6 +1692,16 @@ class REAWindow:
                     else:
                         self.status.set(f"{pid}: BOJ 제출 양식 준비 완료")
                         messagebox.showinfo("BOJ 제출 준비",msg)
+                elif kind=="self_test_done":
+                    code,output=data
+                    self.self_test_running=False
+                    self.status.set("자가 진단 통과" if code==0 else "자가 진단 실패")
+                    win=tk.Toplevel(self.root); win.title("REA 자가 진단 결과"); win.geometry("850x560")
+                    ttk.Label(win,text=("모든 테스트 통과" if code==0 else f"테스트 실패 · 종료 코드 {code}"),
+                        font=("Segoe UI",12,"bold")).pack(anchor="w",padx=10,pady=8)
+                    box=tk.Text(win,wrap="word"); box.pack(fill="both",expand=True,padx=10,pady=5)
+                    box.insert("1.0",output or "(출력 없음)"); box.configure(state="disabled")
+                    ttk.Button(win,text="닫기",command=win.destroy).pack(anchor="e",padx=10,pady=8)
                 elif kind=="problem_search":
                     found,error=data
                     win=getattr(self,"problem_search_window",None)
