@@ -67,3 +67,48 @@ def test_execute_rejects_invalid_time_limits(tmp_path, limit):
     verdict, detail, _, _ = module.execute("print(1)", "", limit, 256, 1)
     assert verdict == "JE"
     assert "시간 제한" in detail
+
+
+def test_problem_id_is_inferred_from_markdown_url(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rea_url_id", ROOT / "REA.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    path = tmp_path / "legacy.ipynb"
+    notebook = {
+        "metadata": {},
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": "# Old title\n\nhttps://www.acmicpc.net/problem/10809"},
+            {"cell_type": "code", "metadata": {"tags": ["solution"]}, "outputs": [], "execution_count": None, "source": "print(1)"},
+        ],
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+    path.write_text(json.dumps(notebook), encoding="utf-8")
+    item = module.notebook_info(path.read_bytes(), str(path))
+    assert item["id"] == "10809"
+    assert item["url"] == "https://www.acmicpc.net/problem/10809"
+
+
+def test_problem_id_is_inferred_from_exact_numeric_filename(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rea_numeric_id", ROOT / "REA.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    path = tmp_path / "2557.ipynb"
+    notebook = {
+        "metadata": {},
+        "cells": [
+            {"cell_type": "markdown", "metadata": {}, "source": "# Hello World"},
+            {"cell_type": "code", "metadata": {"tags": ["solution"]}, "outputs": [], "execution_count": None, "source": "print('Hello World')"},
+        ],
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+    path.write_text(json.dumps(notebook), encoding="utf-8")
+    item = module.notebook_info(path.read_bytes(), str(path))
+    assert item["id"] == "2557"
