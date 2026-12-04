@@ -1223,6 +1223,42 @@ def self_test():
     return ok
 
 
+def merge_official_step5(source: Path, destination: Path):
+    """Add missing notebooks from the official BOJ step 5 supplement."""
+    source = Path(source)
+    destination = Path(destination)
+    if not source.is_dir():
+        return 0
+    destination.mkdir(parents=True, exist_ok=True)
+    existing_ids = set()
+    for path in destination.rglob("*.ipynb"):
+        try:
+            item = notebook_info(path.read_bytes(), str(path))
+            if item:
+                existing_ids.add(item["id"])
+        except OSError:
+            continue
+    target_dir = destination / "05_문자열"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    added = 0
+    for path in sorted(source.rglob("*.ipynb")):
+        try:
+            item = notebook_info(path.read_bytes(), str(path))
+        except OSError:
+            continue
+        if not item or item["id"] in existing_ids:
+            continue
+        target = target_dir / path.name
+        if target.exists():
+            target = target_dir / f'{item["id"]}.ipynb'
+        if target.exists():
+            continue
+        shutil.copy2(path, target)
+        existing_ids.add(item["id"])
+        added += 1
+    return added
+
+
 class REAWindow:
     def __init__(self):
         self.db=Database(); self.root=tk.Tk()
@@ -1619,7 +1655,11 @@ class REAWindow:
         base=Path(__file__).resolve().parent
         notebook_dir=base/"BOJ_Study"
         archive=base/"BOJ-Study-full.zip"
+        supplement = base / "BOJ-Study-Step-05"
         if notebook_dir.is_dir():
+            added = merge_official_step5(supplement, notebook_dir)
+            if added:
+                self.status.set(f"공식 5단계 문자열 문제 {added}개 추가")
             self.load_path(notebook_dir)
         elif archive.is_file():
             self.load_zip_path(archive,destination=notebook_dir)
@@ -1647,6 +1687,8 @@ class REAWindow:
                         raise FileExistsError(f"대상 폴더가 이미 존재함: {target}")
                     shutil.move(str(extracted),str(target))
                     dest=target
+                    supplement=Path(__file__).resolve().parent/"BOJ-Study-Step-05"
+                    merge_official_step5(supplement,dest)
                 found,scan_errors=scan(dest)
                 self.events.put(("scan",(found,errors+scan_errors,dest)))
             except Exception as exc:self.events.put(("fatal",str(exc)))
