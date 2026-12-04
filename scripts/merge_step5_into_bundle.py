@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -41,10 +42,12 @@ def main() -> None:
                 if path.is_file():
                     output.write(path, path.relative_to(extracted).as_posix())
         temporary_archive.replace(archive_path)
+        shutil.copy2(archive_path, ROOT / "study.zip")
     finally:
         temporary_archive.unlink(missing_ok=True)
 
     print(f"기존 문제 묶음에 문자열 단계 노트북 11개 반영 완료 (이번 실행 추가: {added}개)")
+    print("통합본 별칭 생성: study.zip")
 
 
 if __name__ == "__main__":
