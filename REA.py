@@ -1273,6 +1273,36 @@ def merge_official_step5(source: Path, destination: Path):
         shutil.copy2(path, target)
         existing_ids.add(item["id"])
         added += 1
+
+    # Merge the supplement manifest into the main catalog so the UI can
+    # identify the stage title as well as the stage number.
+    manifest_path = source / "step.json"
+    catalog_path = destination / "catalog.json"
+    if manifest_path.is_file() and catalog_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8-sig"))
+            steps = catalog.setdefault("steps", [])
+            steps[:] = [step for step in steps
+                        if int(step.get("step_id", -1)) != int(manifest["step"])]
+            steps.append({
+                "step_id": int(manifest["step"]),
+                "title": manifest["title"],
+                "url": manifest.get("source", ""),
+                "problems": manifest["problems"],
+            })
+            steps.sort(key=lambda step: int(step.get("step_id", 9999)))
+            catalog["problem_count"] = len({
+                str(problem.get("problem_id"))
+                for step in steps for problem in step.get("problems", [])
+            })
+            catalog_path.write_text(
+                json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8"
+            )
+        except Exception:
+            # Notebook discovery still works if an older catalog schema is present.
+            pass
     return added
 
 
