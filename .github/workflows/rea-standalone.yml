@@ -1,0 +1,35 @@
+name: REA standalone validation
+
+on:
+  push:
+    branches: [rea/boj-local-judge]
+    paths:
+      - "REA.py"
+      - ".github/workflows/rea-standalone.yml"
+  pull_request:
+    branches: [rea/boj-local-judge]
+    paths:
+      - "REA.py"
+      - ".github/workflows/rea-standalone.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile
+        run: python -m py_compile REA.py
+      - name: Run standalone regression tests
+        run: python REA.py --self-test
