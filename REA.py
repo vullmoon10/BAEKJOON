@@ -357,44 +357,29 @@ MAX_ZIP_FILES = 10000
 
 
 def import_zip(path: Path):
-    import tempfile as _tempfile
-    dest = Path(_tempfile.mkdtemp(prefix="rea-import-",dir=str(data_dir()/"imports") if (data_dir()/"imports").exists() else None))
-    if not (data_dir()/"imports").exists():
-        dest = Path(_tempfile.mkdtemp(prefix="rea-import-"))
-    errors,count,total = [],0,0
+    imports_dir=data_dir()/"imports"; imports_dir.mkdir(parents=True,exist_ok=True)
+    dest=Path(tempfile.mkdtemp(prefix="rea-import-",dir=str(imports_dir)))
+    errors,count,total=[],0,0
     with zipfile.ZipFile(path) as archive:
-        members = [item for item in archive.infolist() if item.filename.lower().endswith(".ipynb")]
-        if len(members) > MAX_ZIP_FILES:
-            raise ValueError(f"ZIP contains more than {MAX_ZIP_FILES:,} notebooks")
+        members=[x for x in archive.infolist() if x.filename.lower().endswith(".ipynb")]
+        if len(members)>MAX_ZIP_FILES: raise ValueError(f"ZIP contains more than {MAX_ZIP_FILES:,} notebooks")
         for item in members:
             try:
-                name = item.filename.replace("\\","/")
-                pure = PurePosixPath(name)
-                if pure.is_absolute() or any(part in ("..","") for part in pure.parts):
+                name=item.filename.replace("\\","/"); pure=PurePosixPath(name)
+                if pure.is_absolute() or any(p in ("..","") for p in pure.parts) or re.match(r"^[A-Za-z]:",name):
                     raise ValueError("경로 이탈이 가능한 ZIP 항목")
-                if re.match(r"^[A-Za-z]:",name):
-                    raise ValueError("절대 경로 ZIP 항목")
-                mode = (item.external_attr >> 16) & 0xFFFF
-                if (mode & 0o170000) == 0o120000:
-                    raise ValueError("심볼릭 링크 항목")
-                if item.file_size > MAX_NOTEBOOK:
-                    raise ValueError("Notebook exceeds 32 MiB")
-                total += item.file_size
-                if total > MAX_ZIP_TOTAL:
-                    raise ValueError("ZIP의 압축 해제 총량이 512 MiB를 초과함")
-                target = dest.joinpath(*pure.parts)
-                target.parent.mkdir(parents=True,exist_ok=True)
-                payload = archive.read(item)
-                if len(payload) != item.file_size:
-                    raise ValueError("ZIP 항목 크기 검증 실패")
-                if target.exists():
-                    target = target.with_name(target.stem+"_"+str(count)+target.suffix)
-                target.write_bytes(payload)
-                count += 1
-            except Exception as exc:
-                errors.append((item.filename,str(exc)))
-    if count == 0 and not errors:
-        errors.append((str(path),"ZIP 안에 ipynb 파일이 없음"))
+                mode=(item.external_attr>>16)&0xFFFF
+                if (mode&0o170000)==0o120000: raise ValueError("심볼릭 링크 항목")
+                if item.file_size>MAX_NOTEBOOK: raise ValueError("Notebook exceeds 32 MiB")
+                total+=item.file_size
+                if total>MAX_ZIP_TOTAL: raise ValueError("ZIP 압축 해제 총량이 512 MiB를 초과함")
+                target=dest.joinpath(*pure.parts); target.parent.mkdir(parents=True,exist_ok=True)
+                payload=archive.read(item)
+                if len(payload)!=item.file_size: raise ValueError("ZIP 항목 크기 검증 실패")
+                if target.exists(): target=target.with_name(target.stem+"_"+str(count)+target.suffix)
+                target.write_bytes(payload); count+=1
+            except Exception as exc: errors.append((item.filename,str(exc)))
+    if count==0 and not errors: errors.append((str(path),"ZIP 안에 ipynb 파일이 없음"))
     return dest,errors
 
 
@@ -708,70 +693,72 @@ def judge(code, cases, time_limit, memory_mb, output_mb, strict=False):
 
 
 class Watcher(threading.Thread):
-    def __init__(self, root, events, stop):
-        super().__init__(daemon=True)
-        self.root,self.events,self.stop=root,events,stop
-        self.seen={}
+    """Polling watcher with its own stop event; safe to switch folders."""
+    def __init__(self,root,events):
+        super().__init__(daemon=True); self.root=Path(root); self.events=events
+        self.stop_event=threading.Event(); self.seen={}
+    def stop(self): self.stop_event.set()
     def run(self):
         pending={}
-        while not self.stop.is_set():
+        while not self.stop_event.is_set():
             current={}
-            for base,dirs,files in os.walk(self.root):
-                dirs[:] = [d for d in dirs if d not in {".git","__pycache__",".ipynb_checkpoints"}]
+            for base,dirs,files in os.walk(self.root,followlinks=False):
+                dirs[:]=[d for d in dirs if d not in {
+                    ".git","__pycache__",".ipynb_checkpoints",".venv","venv","node_modules"}]
                 for name in files:
                     if name.lower().endswith(".ipynb"):
-                        p=Path(base)/name
+                        path=Path(base)/name
+                        if path.is_symlink(): continue
                         try:
-                            st=p.stat(); current[str(p)]=(st.st_size,st.st_mtime_ns)
+                            st=path.stat(); current[str(path)]=(st.st_size,st.st_mtime_ns)
                         except OSError: pass
             now=time.monotonic()
-            for p,sig in current.items():
-                if self.seen.get(p)!=sig:
-                    pending[p]=(now,sig)
-            for p,(when,sig) in list(pending.items()):
-                if now-when>=STABLE and current.get(p)==sig:
+            for path,sig in current.items():
+                if self.seen.get(path)!=sig: pending[path]=(now,sig)
+            for path,(when,sig) in list(pending.items()):
+                if now-when>=STABLE and current.get(path)==sig:
                     try:
-                        item=notebook_info(Path(p).read_bytes(),p)
+                        item=notebook_info(Path(path).read_bytes(),path)
                         if item: self.events.put(("changed",item))
-                    except Exception as e: self.events.put(("watch_error",str(e)))
-                    self.seen[p]=sig; pending.pop(p,None)
-            self.stop.wait(POLL)
+                    except Exception as exc: self.events.put(("watch_error",f"{path}: {exc}"))
+                    self.seen[path]=sig; pending.pop(path,None)
+            self.stop_event.wait(POLL)
 
 
 def self_test():
-    cases=[
-      ("A+B AC","a,b=map(int,input().split());print(a+b)","2 3\n","5\n","AC"),
-      ("A+B WA","a,b=map(int,input().split());print(a-b)","2 3\n","5\n","WA"),
-      ("syntax CE","def x(:\n pass","","","CE"),
-      ("runtime RE","raise ValueError('x')","","","RE"),
-      ("loop TLE","while True: pass","","","TLE")]
+    tests=[
+        ("A+B AC","a,b=map(int,input().split());print(a+b)","2 3\n","5\n","AC",1.5),
+        ("A+B WA","a,b=map(int,input().split());print(a-b)","2 3\n","5\n","WA",1.5),
+        ("syntax CE","def x(:\n pass","","","CE",1.5),
+        ("runtime RE","raise ValueError('x')","","","RE",1.5),
+        ("loop TLE","while True: pass","","","TLE",0.9),
+        ("output OLE","print('x' * 2_000_000)","","","OLE",2.0)]
     ok=True
-    for name,code,inp,expected,want in cases:
-        got=judge(code,[{"name":"test","input":inp,"expected":expected}],.35,256,1)[0]
+    for name,code,stdin,expected,want,tl in tests:
+        got=judge(code,[{"name":"test","input":stdin,"expected":expected}],tl,256,1)[0]
         passed=got==want; ok &= passed
         print(("PASS" if passed else "FAIL"),name,"expected",want,"got",got)
-    got=judge("print(1)",[],1,256,1)[0]
-    passed=got=="NO_TEST_DATA"; ok &= passed
+    got=judge("print(1)",[],1.5,256,1)[0]; passed=got=="NO_TEST_DATA"; ok &= passed
     print(("PASS" if passed else "FAIL"),"no test data",got)
+    sample=[{"name":"spaces","input":"","expected":"1  2\n"}]
+    token=judge("print('1 2')",sample,1.5,256,1,False)[0]
+    exact=judge("print('1 2')",sample,1.5,256,1,True)[0]
+    passed=token=="AC" and exact=="WA"; ok &= passed
+    print(("PASS" if passed else "FAIL"),"strict/token comparison",token,exact)
     return ok
 
 
 class REAWindow:
     def __init__(self):
-        self.db=Database()
-        self.root=tk.Tk()
-        self.root.title(f"{APP} — {FULL_NAME}")
-        self.root.geometry("1180x760")
-        self.root.minsize(900,580)
-        self.events=queue.Queue()
-        self.stop=threading.Event()
-        self.watcher=None
-        self.root_path=None
-        self.selected=None
+        self.db=Database(); self.root=tk.Tk()
+        self.root.title(f"{APP} — {FULL_NAME} v{VERSION}")
+        self.root.geometry("1280x800"); self.root.minsize(980,620)
+        self.events=queue.Queue(); self.watcher=None; self.root_path=None
+        self.selected=None; self.batch_running=False
         self.auto=tk.BooleanVar(value=self.db.setting("auto",True))
         self.strict=tk.BooleanVar(value=self.db.setting("strict",False))
-        self._build()
-        self.refresh()
+        self.git_sync=tk.BooleanVar(value=self.db.setting("git_sync",False))
+        self._build(); self.refresh()
         self.root.after(150,self.process_events)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
 
@@ -779,13 +766,14 @@ class REAWindow:
         top=ttk.Frame(self.root,padding=10); top.pack(fill="x")
         ttk.Label(top,text="REA",font=("Segoe UI",22,"bold")).pack(side="left")
         ttk.Label(top,text=f"{FULL_NAME} · BOJ Notebook Local Judge").pack(side="left",padx=12)
+        ttk.Button(top,text="전체 채점",command=self.grade_all).pack(side="right",padx=3)
         ttk.Button(top,text="폴더 불러오기",command=self.load_folder).pack(side="right",padx=3)
         ttk.Button(top,text="ZIP 불러오기",command=self.load_zip).pack(side="right",padx=3)
-        pan=ttk.Panedwindow(self.root,orient="horizontal"); pan.pack(fill="both",expand=True,padx=10,pady=5)
-        left=ttk.Frame(pan,padding=5); right=ttk.Frame(pan,padding=8)
+        pan=ttk.Panedwindow(self.root,orient="horizontal")
+        pan.pack(fill="both",expand=True,padx=10,pady=5)
+        left,right=ttk.Frame(pan,padding=5),ttk.Frame(pan,padding=8)
         pan.add(left,weight=1); pan.add(right,weight=3)
-        self.query=tk.StringVar()
-        ttk.Label(left,text="문제 검색").pack(anchor="w")
+        self.query=tk.StringVar(); ttk.Label(left,text="문제 검색").pack(anchor="w")
         ent=ttk.Entry(left,textvariable=self.query); ent.pack(fill="x",pady=4)
         self.query.trace_add("write",lambda *_:self.refresh())
         self.tree=ttk.Treeview(left,columns=("id","title","verdict"),show="headings")
@@ -794,31 +782,41 @@ class REAWindow:
         self.tree.pack(fill="both",expand=True); self.tree.bind("<<TreeviewSelect>>",self.select)
         ttk.Label(right,text="문제 상세",font=("Segoe UI",15,"bold")).pack(anchor="w")
         self.meta=tk.StringVar(value="Notebook 폴더 또는 ZIP을 불러와.")
-        ttk.Label(right,textvariable=self.meta,wraplength=760).pack(anchor="w",pady=5)
+        ttk.Label(right,textvariable=self.meta,wraplength=900).pack(anchor="w",pady=5)
         bar=ttk.Frame(right); bar.pack(fill="x",pady=5)
         self.result=tk.StringVar(value="대기 중")
         ttk.Label(bar,textvariable=self.result,font=("Segoe UI",11,"bold")).pack(side="left")
         self.actions=ttk.Frame(right); self.actions.pack(fill="x")
         self.tabs=ttk.Notebook(right); self.tabs.pack(fill="both",expand=True,pady=5)
-        f1=ttk.Frame(self.tabs); f2=ttk.Frame(self.tabs); f3=ttk.Frame(self.tabs)
-        self.tabs.add(f1,text="풀이 코드"); self.tabs.add(f2,text="테스트 케이스"); self.tabs.add(f3,text="채점 기록")
-        self.code=tk.Text(f1,wrap="none",font=("Consolas",10)); self.code.pack(fill="both",expand=True)
-        self.testtree=ttk.Treeview(f2,columns=("name",),show="headings"); self.testtree.heading("name",text="테스트")
-        self.testtree.pack(fill="both",expand=True,pady=4)
-        tb=ttk.Frame(f2); tb.pack(fill="x")
-        ttk.Button(tb,text="직접 추가",command=self.add_case).pack(side="left")
-        ttk.Button(tb,text=".in/.out 가져오기",command=self.import_case).pack(side="left",padx=5)
-        ttk.Button(tb,text="선택 삭제",command=self.delete_case).pack(side="left")
-        self.history=tk.Text(f3,state="disabled",wrap="word"); self.history.pack(fill="both",expand=True)
+        code_tab,case_tab,history_tab=ttk.Frame(self.tabs),ttk.Frame(self.tabs),ttk.Frame(self.tabs)
+        self.tabs.add(code_tab,text="풀이 코드"); self.tabs.add(case_tab,text="테스트 케이스")
+        self.tabs.add(history_tab,text="채점 기록")
+        self.code=tk.Text(code_tab,wrap="none",font=("Consolas",10),undo=True)
+        self.code.pack(fill="both",expand=True)
+        scroll=ttk.Scrollbar(code_tab,orient="vertical",command=self.code.yview)
+        scroll.pack(side="right",fill="y"); self.code.configure(yscrollcommand=scroll.set)
+        self.testtree=ttk.Treeview(case_tab,columns=("name","verdict","elapsed"),show="headings",height=14)
+        for col,label,width in (("name","테스트 케이스",260),("verdict","최근 결과",110),("elapsed","시간(초)",100)):
+            self.testtree.heading(col,text=label); self.testtree.column(col,width=width,anchor="w")
+        self.testtree.pack(fill="both",expand=True,pady=4); self.testtree.bind("<Double-1>",self.show_case_detail)
+        bar=ttk.Frame(case_tab); bar.pack(fill="x")
+        ttk.Button(bar,text="직접 추가",command=self.add_case).pack(side="left")
+        ttk.Button(bar,text=".in/.out 1쌍",command=self.import_case).pack(side="left",padx=5)
+        ttk.Button(bar,text="폴더 일괄 가져오기",command=self.import_case_folder).pack(side="left")
+        ttk.Button(bar,text="선택 삭제",command=self.delete_case).pack(side="left",padx=5)
+        self.history=tk.Text(history_tab,state="disabled",wrap="word"); self.history.pack(fill="both",expand=True)
         bottom=ttk.Frame(self.root,padding=8); bottom.pack(fill="x")
-        self.status=tk.StringVar(value="준비")
-        ttk.Label(bottom,textvariable=self.status).pack(side="left")
-        ttk.Checkbutton(bottom,text="자동 채점",variable=self.auto,command=lambda:self.db.set_setting("auto",self.auto.get())).pack(side="right")
-        ttk.Checkbutton(bottom,text="엄격 비교",variable=self.strict,command=lambda:self.db.set_setting("strict",self.strict.get())).pack(side="right",padx=10)
+        self.status=tk.StringVar(value="준비"); ttk.Label(bottom,textvariable=self.status).pack(side="left")
+        ttk.Checkbutton(bottom,text="저장 시 GitHub 원격 반영",variable=self.git_sync,
+            command=lambda:self.db.set_setting("git_sync",self.git_sync.get())).pack(side="right")
+        ttk.Checkbutton(bottom,text="자동 채점",variable=self.auto,
+            command=lambda:self.db.set_setting("auto",self.auto.get())).pack(side="right",padx=10)
+        ttk.Checkbutton(bottom,text="엄격 비교",variable=self.strict,
+            command=lambda:self.db.set_setting("strict",self.strict.get())).pack(side="right",padx=10)
 
     def refresh(self):
         q=self.query.get().lower().strip()
-        for x in self.tree.get_children(): self.tree.delete(x)
+        for item in self.tree.get_children(): self.tree.delete(item)
         for p in self.db.problems():
             if q and q not in (p["id"]+" "+p["title"]).lower(): continue
             self.tree.insert("","end",iid=p["id"],values=(p["id"],p["title"],p["verdict"]))
@@ -829,19 +827,26 @@ class REAWindow:
         self.selected=sel[0]; p=self.db.problem(self.selected)
         if not p:return
         self.meta.set(f'{p["id"]} · {p["title"]}\n{p["url"]}\n{p["path"]}\n마지막 채점: {p["last_run"] or "-"}')
-        self.code.delete("1.0","end"); self.code.insert("1.0",p["code"])
-        self.result.set("현재 판정: "+p["verdict"])
-        for w in self.actions.winfo_children():w.destroy()
-        ttk.Button(self.actions,text="채점 실행",command=self.grade).pack(side="left",padx=2)
+        self.code.delete("1.0","end"); self.code.insert("1.0",p["code"] or "")
+        self.code.edit_modified(False); self.result.set("현재 판정: "+p["verdict"])
+        for w in self.actions.winfo_children(): w.destroy()
+        ttk.Button(self.actions,text="저장 + 채점",command=self.save_and_grade).pack(side="left",padx=2)
+        ttk.Button(self.actions,text="빠른 채점",command=self.grade).pack(side="left",padx=2)
         ttk.Button(self.actions,text="BOJ 열기",command=lambda:webbrowser.open(p["url"])).pack(side="left",padx=2)
         ttk.Button(self.actions,text="제한값",command=self.limits).pack(side="left",padx=2)
         self.refresh_cases(); self.refresh_history()
 
     def refresh_cases(self):
-        for x in self.testtree.get_children():self.testtree.delete(x)
-        for c in self.db.cases(self.selected):self.testtree.insert("","end",iid=str(c["case_id"]),values=(c["name"],))
+        if not self.selected:return
+        for item in self.testtree.get_children(): self.testtree.delete(item)
+        results={r.get("case_id"):r for r in self.db.case_results(self.selected)}
+        for c in self.db.cases(self.selected):
+            r=results.get(c["case_id"],{})
+            self.testtree.insert("","end",iid=str(c["case_id"]),values=(
+                c["name"],r.get("verdict","미실행"),f'{r.get("elapsed",0):.3f}' if r else "-"))
 
     def refresh_history(self):
+        if not self.selected:return
         self.history.configure(state="normal"); self.history.delete("1.0","end")
         for h in self.db.history(self.selected):
             self.history.insert("end",f'{h["created"]}  {h["verdict"]}  {h["elapsed"]:.3f}s\n{h["detail"]}\n\n')
@@ -849,93 +854,175 @@ class REAWindow:
 
     def add_case(self):
         if not self.selected:return
-        win=tk.Toplevel(self.root); win.title("테스트 케이스 추가"); win.geometry("720x520")
+        win=tk.Toplevel(self.root); win.title("테스트 케이스 추가"); win.geometry("760x520")
         frm=ttk.Frame(win,padding=10); frm.pack(fill="both",expand=True)
         name=ttk.Entry(frm); name.insert(0,f"Test {len(self.db.cases(self.selected))+1}"); name.pack(fill="x")
         panes=ttk.Panedwindow(frm,orient="horizontal"); panes.pack(fill="both",expand=True,pady=8)
-        a,b=ttk.Frame(panes),ttk.Frame(panes); panes.add(a);panes.add(b)
-        ttk.Label(a,text="표준 입력").pack(anchor="w"); ttk.Label(b,text="예상 출력").pack(anchor="w")
-        inp,out=tk.Text(a),tk.Text(b); inp.pack(fill="both",expand=True);out.pack(fill="both",expand=True)
+        left,right=ttk.Frame(panes),ttk.Frame(panes); panes.add(left); panes.add(right)
+        ttk.Label(left,text="표준 입력").pack(anchor="w"); ttk.Label(right,text="예상 출력").pack(anchor="w")
+        inp,out=tk.Text(left),tk.Text(right); inp.pack(fill="both",expand=True); out.pack(fill="both",expand=True)
         def save():
-            self.db.add_case(self.selected,name.get().strip() or "Test",inp.get("1.0","end-1c"),out.get("1.0","end-1c"))
-            self.refresh_cases();win.destroy()
+            self.db.add_case(self.selected,name.get().strip() or "Test",
+                inp.get("1.0","end-1c"),out.get("1.0","end-1c"))
+            self.refresh_cases(); win.destroy()
         ttk.Button(frm,text="등록",command=save).pack(anchor="e")
 
     def import_case(self):
         if not self.selected:return
-        a=filedialog.askopenfilename(filetypes=[("Input","*.in"),("All","*.*")])
-        if not a:return
-        b=filedialog.askopenfilename(filetypes=[("Output","*.out"),("All","*.*")])
-        if not b:return
+        source=filedialog.askopenfilename(filetypes=[("Input","*.in"),("All","*.*")])
+        if not source:return
+        source=Path(source); target=source.with_suffix(".out")
+        if not target.is_file():
+            answer=filedialog.askopenfilename(filetypes=[("Output","*.out"),("All","*.*")])
+            if not answer:return
+            target=Path(answer)
         try:
-            self.db.add_case(self.selected,Path(a).name,Path(a).read_text(encoding="utf-8"),Path(b).read_text(encoding="utf-8"))
-            self.refresh_cases()
-        except Exception as e:messagebox.showerror("파일 오류",str(e))
+            self.db.add_case(self.selected,source.stem,source.read_text(encoding="utf-8-sig"),
+                target.read_text(encoding="utf-8-sig"))
+            self.refresh_cases(); self.status.set(f"테스트 케이스 가져옴: {source.stem}")
+        except Exception as exc: messagebox.showerror("파일 오류",str(exc))
+
+    def import_case_folder(self):
+        if not self.selected:return
+        folder=filedialog.askdirectory(title="같은 이름의 .in/.out 파일이 있는 폴더")
+        if not folder:return
+        imported,missing,errors=0,[],[]
+        for source in sorted(Path(folder).glob("*.in")):
+            target=source.with_suffix(".out")
+            if not target.is_file(): missing.append(source.name); continue
+            try:
+                self.db.add_case(self.selected,source.stem,source.read_text(encoding="utf-8-sig"),
+                    target.read_text(encoding="utf-8-sig")); imported+=1
+            except Exception as exc: errors.append(f"{source.name}: {exc}")
+        self.refresh_cases(); self.status.set(f"테스트 케이스 {imported}개 가져옴")
+        if missing or errors:
+            messagebox.showwarning("일부 파일 건너뜀",
+                f"가져옴: {imported}개\n짝이 없는 .out: {len(missing)}개\n오류: {len(errors)}개\n"+
+                "\n".join(missing[:8]+errors[:8]))
 
     def delete_case(self):
         if not self.selected:return
         sel=self.testtree.selection()
-        if sel:
-            self.db.delete_case(int(sel[0]));self.refresh_cases()
+        if sel:self.db.delete_case(int(sel[0])); self.refresh_cases()
+
+    def show_case_detail(self,event=None):
+        sel=self.testtree.selection()
+        if not sel or not self.selected:return
+        cid=int(sel[0])
+        case=next((x for x in self.db.cases(self.selected) if x["case_id"]==cid),None)
+        result=next((x for x in self.db.case_results(self.selected) if x.get("case_id")==cid),None)
+        if not case:return
+        win=tk.Toplevel(self.root); win.title(f"테스트 상세 · {case['name']}"); win.geometry("900x650")
+        if result: ttk.Label(win,text=f'{result["verdict"]} · {result["elapsed"]:.3f}s').pack(anchor="w",padx=10,pady=8)
+        for label,value in (("표준 입력",case["input"]),("예상 출력",case["expected"]),
+            ("실제 출력",result.get("actual","") if result else "아직 실행 기록이 없음")):
+            frame=ttk.Frame(win,padding=8); frame.pack(fill="both",expand=True)
+            ttk.Label(frame,text=label,font=("Segoe UI",10,"bold")).pack(anchor="w")
+            box=tk.Text(frame,height=5,wrap="none"); box.pack(fill="both",expand=True)
+            box.insert("1.0",value); box.configure(state="disabled")
 
     def limits(self):
         if not self.selected:return
-        win=tk.Toplevel(self.root);win.title("문제별 제한값")
-        fields=(("시간 제한(초)","time",2.0),("메모리 제한(MB)","memory",256),("출력 제한(MB)","output",16))
+        win=tk.Toplevel(self.root); win.title("문제별 제한값")
         entries={}
-        for label,key,default in fields:
-            row=ttk.Frame(win,padding=7);row.pack(fill="x")
+        for label,key,default in (("시간 제한(초)","time",2.0),("메모리 제한(MiB)","memory",256),
+            ("출력 제한(MiB)","output",16)):
+            row=ttk.Frame(win,padding=7); row.pack(fill="x")
             ttk.Label(row,text=label,width=20).pack(side="left")
-            e=ttk.Entry(row);e.insert(0,str(self.db.setting(f"{self.selected}:{key}",default)));e.pack(side="left",fill="x",expand=True);entries[key]=e
+            entry=ttk.Entry(row); entry.insert(0,str(self.db.setting(f"{self.selected}:{key}",default)))
+            entry.pack(side="left",fill="x",expand=True); entries[key]=entry
         def save():
             try:
-                vals={k:float(e.get()) for k,e in entries.items()}
-                if min(vals.values())<=0:raise ValueError("제한값은 0보다 커야 해.")
-                for k,v in vals.items():self.db.set_setting(f"{self.selected}:{k}",v)
+                values={k:float(e.get()) for k,e in entries.items()}
+                if not all(math.isfinite(v) for v in values.values()): raise ValueError("유한한 숫자를 입력해야 해.")
+                if not .05<=values["time"]<=60: raise ValueError("시간 제한은 0.05~60초")
+                if not 32<=values["memory"]<=8192: raise ValueError("메모리 제한은 32~8192 MiB")
+                if not 1<=values["output"]<=128: raise ValueError("출력 제한은 1~128 MiB")
+                self.db.set_setting(f"{self.selected}:time",values["time"])
+                self.db.set_setting(f"{self.selected}:memory",int(values["memory"]))
+                self.db.set_setting(f"{self.selected}:output",int(values["output"]))
                 win.destroy()
-            except Exception as e:messagebox.showerror("입력 오류",str(e))
+            except Exception as exc: messagebox.showerror("입력 오류",str(exc))
         ttk.Button(win,text="저장",command=save).pack(pady=8)
 
-    def grade(self, pid=None, code=None):
+    def save_and_grade(self):
+        if not self.selected:return
+        p=self.db.problem(self.selected); code=self.code.get("1.0","end-1c")
+        try:
+            index=write_notebook_solution(p,code)
+            self.db.update_code(self.selected,code,index); self.code.edit_modified(False)
+            self.status.set(f'{self.selected}: 노트북 저장 완료')
+        except Exception as exc:
+            messagebox.showerror("노트북 저장 실패",str(exc)); return
+        self.grade(self.selected,code)
+        if self.git_sync.get():
+            pid=self.selected
+            def publish():
+                try: self.events.put(("published",(pid,git_publish_notebook(Path(p["path"]),pid),None)))
+                except Exception as exc: self.events.put(("published",(pid,None,str(exc))))
+            threading.Thread(target=publish,daemon=True).start()
+
+    def grade(self,pid=None,code=None):
         pid=pid or self.selected
         if not pid:return
         p=self.db.problem(pid)
+        if not p:return
         code=code if code is not None else self.code.get("1.0","end-1c")
         cases=self.db.cases(pid)
-        tl=float(self.db.setting(f"{pid}:time",2))
-        mm=int(self.db.setting(f"{pid}:memory",256))
-        om=int(self.db.setting(f"{pid}:output",16))
-        strict=self.strict.get()
+        tl=float(self.db.setting(f"{pid}:time",2.0)); mm=int(self.db.setting(f"{pid}:memory",256))
+        om=int(self.db.setting(f"{pid}:output",16)); strict=self.strict.get()
         self.status.set(f"{pid} 채점 중...")
         def worker():
-            result=judge(code,cases,tl,mm,om,strict)
-            self.events.put(("graded",(pid,result,code)))
+            self.events.put(("graded",(pid,judge(code,cases,tl,mm,om,strict),code)))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def grade_all(self):
+        if self.batch_running:
+            messagebox.showinfo("전체 채점","이미 전체 채점이 진행 중이야."); return
+        problems=self.db.problems()
+        if not problems:
+            messagebox.showinfo("전체 채점","먼저 노트북 폴더나 ZIP을 불러와."); return
+        self.batch_running=True; strict=self.strict.get()
+        self.status.set(f"전체 채점 준비: {len(problems)}개")
+        def worker():
+            for index,p in enumerate(problems,1):
+                pid=p["id"]; cases=self.db.cases(pid)
+                result=judge(p["code"] or "",cases,
+                    float(self.db.setting(f"{pid}:time",2.0)),
+                    int(self.db.setting(f"{pid}:memory",256)),
+                    int(self.db.setting(f"{pid}:output",16)),strict)
+                self.events.put(("graded",(pid,result,p["code"] or "")))
+                self.events.put(("batch_progress",(index,len(problems),pid)))
+            self.events.put(("batch_done",None))
         threading.Thread(target=worker,daemon=True).start()
 
     def load_folder(self):
-        path=filedialog.askdirectory(title="BOJ Notebook 폴더 선택")
-        if not path:return
-        self.load_path(Path(path))
+        folder=filedialog.askdirectory(title="BOJ Notebook 폴더 선택")
+        if folder:self.load_path(Path(folder))
 
     def load_zip(self):
-        path=filedialog.askopenfilename(filetypes=[("ZIP","*.zip")])
-        if not path:return
+        filename=filedialog.askopenfilename(filetypes=[("ZIP","*.zip")])
+        if not filename:return
         def worker():
             try:
-                dest,errors=import_zip(Path(path)); found,scan_errors=scan(dest)
+                dest,errors=import_zip(Path(filename)); found,scan_errors=scan(dest)
                 self.events.put(("scan",(found,errors+scan_errors,dest)))
-            except Exception as e:self.events.put(("fatal",str(e)))
-        self.status.set("ZIP 탐색 중...");threading.Thread(target=worker,daemon=True).start()
+            except Exception as exc:self.events.put(("fatal",str(exc)))
+        self.status.set("ZIP 압축 해제 및 Notebook 탐색 중...")
+        threading.Thread(target=worker,daemon=True).start()
 
     def load_path(self,path):
         self.status.set("Notebook 탐색 중...")
         def worker():
-            found,errors=scan(path);self.events.put(("scan",(found,errors,path)))
+            try:
+                found,errors=scan(path); self.events.put(("scan",(found,errors,path)))
+            except Exception as exc:self.events.put(("fatal",str(exc)))
         threading.Thread(target=worker,daemon=True).start()
 
     def start_watch(self,path):
-        if self.watcher:self.stop.set()
-        self.stop.clear();self.watcher=Watcher(path,self.events,self.stop);self.watcher.start()
+        if self.watcher:
+            self.watcher.stop(); self.watcher.join(timeout=.4)
+        self.watcher=Watcher(path,self.events); self.watcher.start()
 
     def process_events(self):
         try:
@@ -944,47 +1031,72 @@ class REAWindow:
                 if kind=="scan":
                     found,errors,path=data
                     for p in found:self.db.put_problem(p)
-                    self.start_watch(path);self.refresh()
-                    self.status.set(f"불러오기 완료: {len(found)}개 · 오류 {len(errors)}개 · 감시 중")
+                    self.root_path=Path(path); self.start_watch(path); self.refresh()
+                    self.status.set(f"불러오기 완료: {len(found)}개 문제 · 확인 필요 {len(errors)}개 · 감시 중")
                     if errors:
-                        messagebox.showwarning("일부 파일 건너뜀",f"{len(errors)}개 파일 오류\n"+"\n".join(f"{p}: {e}" for p,e in errors[:10]))
+                        messagebox.showwarning("일부 파일 확인 필요",
+                            f"{len(errors)}개 항목을 건너뛰거나 중복 처리했어.\n"+
+                            "\n".join(f"{p}: {e}" for p,e in errors[:12]))
                 elif kind=="changed":
-                    p=data;old=self.db.problem(p["id"])
+                    p=data; old=self.db.problem(p["id"])
                     if old and old["hash"]!=p["hash"]:
-                        self.db.update_code(p["id"],p["code"]);self.refresh()
-                        if self.selected==p["id"]:
-                            self.code.delete("1.0","end");self.code.insert("1.0",p["code"])
-                        self.status.set(f'{p["id"]} 변경 감지')
-                        if self.auto.get():self.grade(p["id"],p["code"])
-                    elif not old:self.db.put_problem(p);self.refresh()
+                        self.db.update_code(p["id"],p["code"],p.get("cell_index")); self.refresh()
+                        if self.selected==p["id"] and not self.code.edit_modified():
+                            self.code.delete("1.0","end"); self.code.insert("1.0",p["code"])
+                            self.code.edit_modified(False)
+                        self.status.set(f'{p["id"]}: 외부 노트북 변경 감지')
+                        if self.auto.get(): self.grade(p["id"],p["code"])
+                    elif not old:self.db.put_problem(p); self.refresh()
                 elif kind=="graded":
                     pid,(v,detail,elapsed,rows),code=data
-                    self.db.update_code(pid,code);self.db.record(pid,v,detail,elapsed);self.refresh()
+                    self.db.update_code(pid,code); self.db.record(pid,v,detail,elapsed,rows); self.refresh()
                     if self.selected==pid:
                         self.result.set(f"{v} · {detail} · {elapsed:.3f}s")
-                        self.refresh_history()
+                        self.refresh_cases(); self.refresh_history()
                     self.status.set(f"{pid}: {v}")
+                elif kind=="published":
+                    pid,result,error=data
+                    if error:
+                        self.status.set(f"{pid}: GitHub 반영 실패")
+                        messagebox.showwarning("GitHub 원격 반영 실패",error)
+                    else:self.status.set(f"{pid}: {result}")
+                elif kind=="batch_progress":
+                    i,total,pid=data; self.status.set(f"전체 채점 중 {i}/{total} · {pid}")
+                elif kind=="batch_done":
+                    self.batch_running=False; self.status.set("전체 채점 완료")
                 elif kind=="watch_error":self.status.set("감시 오류: "+str(data))
-                elif kind=="fatal":messagebox.showerror("오류",data);self.status.set("오류")
+                elif kind=="fatal":
+                    messagebox.showerror("오류",str(data)); self.status.set("오류")
         except queue.Empty:pass
         self.root.after(150,self.process_events)
 
     def close(self):
-        self.stop.set();self.db.close();self.root.destroy()
+        if self.watcher:
+            self.watcher.stop(); self.watcher.join(timeout=.5)
+        self.db.close(); self.root.destroy()
 
     def run(self):
         self.root.mainloop()
 
-
 def main():
     parser=argparse.ArgumentParser(description=f"{APP} — {FULL_NAME}")
-    parser.add_argument("--self-test",action="store_true")
+    parser.add_argument("--self-test",action="store_true",help="Run local judge smoke tests")
+    parser.add_argument("--scan",type=Path,help="Scan a notebook folder without opening GUI")
+    parser.add_argument("--version",action="version",version=f"{APP} {VERSION}")
     args=parser.parse_args()
-    if args.self_test:
-        raise SystemExit(0 if self_test() else 1)
-    try:REAWindow().run()
-    except tk.TclError as e:
-        print("Tkinter GUI를 시작할 수 없어:",e,file=sys.stderr);raise SystemExit(2)
+    if args.self_test: raise SystemExit(0 if self_test() else 1)
+    if args.scan:
+        try:
+            found,errors=scan(args.scan)
+            print(f"Found {len(found)} unique problem notebooks; {len(errors)} warnings/errors.")
+            for p in found: print(f'{p["id"]}\\t{p["title"]}\\t{p["path"]}')
+            for path,message in errors: print(f"WARNING\\t{path}\\t{message}",file=sys.stderr)
+            raise SystemExit(0 if found else 1)
+        except Exception as exc:
+            print(f"Scan failed: {exc}",file=sys.stderr); raise SystemExit(2)
+    try: REAWindow().run()
+    except tk.TclError as exc:
+        print("Tkinter GUI를 시작할 수 없어:",exc,file=sys.stderr); raise SystemExit(2)
 
 
 if __name__=="__main__":
