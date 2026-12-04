@@ -4,10 +4,9 @@ BOJ REA is the first reference adapter for the REA (Reverse Engineering Anything
 
 ## Notebook bundle
 
-The distributable `BOJ-Study-full.zip` is the complete notebook collection. Official BOJ step 5 (문자열, 11 problems) is merged into this archive, not kept only as a separate folder. The workflow also writes an identical `study.zip` compatibility copy and verifies both archives contain the complete 5-step catalog.
+The distributable `BOJ-Study-full.zip` is the single source of truth for the complete notebook collection, including official BOJ step 5 (문자열, 11 problems). There is no separate step-5 folder or merge step. REA reads the stage metadata from the archive's `catalog.json` and provides a stage filter in its desktop interface.
 
 - [Download BOJ-Study-full.zip](https://github.com/vullmoon10/BAEKJOON/raw/refs/heads/rea/boj-local-judge/BOJ-Study-full.zip)
-- [Download study.zip](https://github.com/vullmoon10/BAEKJOON/raw/refs/heads/rea/boj-local-judge/study.zip)
 
 ## Scope
 
