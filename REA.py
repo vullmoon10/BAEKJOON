@@ -41,7 +41,7 @@ from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -724,6 +724,7 @@ def _windows_process_memory_bytes(process):
 def _kill_process(process, job=None, kernel32=None):
     if os.name == "nt":
         if job and kernel32:
+            import ctypes
             if not kernel32.TerminateJobObject(job,1):
                 raise OSError(ctypes.get_last_error(),"TerminateJobObject failed")
         else:
@@ -1075,6 +1076,8 @@ class REAWindow:
         self.root.geometry("1280x800"); self.root.minsize(980,620)
         self.events=queue.Queue(); self.watcher=None; self.root_path=None
         self.selected=None; self.batch_running=False
+        self.publishable_hashes={}
+        self.publishing=set()
         self.auto=tk.BooleanVar(value=self.db.setting("auto",True))
         self.strict=tk.BooleanVar(value=self.db.setting("strict",False))
         # Saving should attempt the requested remote sync by default; users can opt out.
@@ -1155,6 +1158,10 @@ class REAWindow:
         ttk.Button(self.actions,text="저장 + 채점",command=self.save_and_grade).pack(side="left",padx=2)
         ttk.Button(self.actions,text="빠른 채점",command=self.grade).pack(side="left",padx=2)
         ttk.Button(self.actions,text="BOJ 열기",command=lambda:webbrowser.open(p["url"])).pack(side="left",padx=2)
+        ttk.Button(self.actions,text="BOJ 제출 준비",command=self.prepare_boj_submission).pack(side="left",padx=2)
+        ttk.Button(self.actions,text="제출 현황",command=lambda:webbrowser.open(
+            f"https://www.acmicpc.net/status?problem_id={p['id']}"
+        )).pack(side="left",padx=2)
         ttk.Button(self.actions,text="제한값",command=self.limits).pack(side="left",padx=2)
         self.refresh_cases(); self.refresh_history()
 
@@ -1280,22 +1287,39 @@ class REAWindow:
             except Exception as exc: messagebox.showerror("입력 오류",str(exc))
         ttk.Button(win,text="저장",command=save).pack(pady=8)
 
+    def prepare_boj_submission(self):
+        if not self.selected:return
+        p=self.db.problem(self.selected)
+        code=self.code.get("1.0","end-1c")
+        if not code.strip():
+            messagebox.showwarning("BOJ 제출","제출할 풀이 코드가 비어 있어.")
+            return
+        if not messagebox.askyesno(
+            "BOJ 제출 확인",
+            f"{self.selected}번 문제 제출 페이지를 열고 코드를 복사할까?\n\n"
+            "실제 제출 버튼은 BOJ 페이지에서 직접 눌러야 해."
+        ):
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(code)
+            self.root.update()
+            webbrowser.open(f"https://www.acmicpc.net/submit/{self.selected}")
+            self.status.set("코드를 클립보드에 복사했어. BOJ 제출 페이지에서 붙여넣고 직접 제출해.")
+        except Exception as exc:
+            messagebox.showerror("BOJ 제출 준비 실패",str(exc))
+
     def save_and_grade(self):
         if not self.selected:return
         p=self.db.problem(self.selected); code=self.code.get("1.0","end-1c")
         try:
             index=write_notebook_solution(p,code)
             self.db.update_code(self.selected,code,index); self.code.edit_modified(False)
+            self.publishable_hashes[self.selected]=digest(code)
             self.status.set(f'{self.selected}: 노트북 저장 완료')
         except Exception as exc:
             messagebox.showerror("노트북 저장 실패",str(exc)); return
         self.grade(self.selected,code)
-        if self.git_sync.get():
-            pid=self.selected
-            def publish():
-                try: self.events.put(("published",(pid,git_publish_notebook(Path(p["path"]),pid),None)))
-                except Exception as exc: self.events.put(("published",(pid,None,str(exc))))
-            threading.Thread(target=publish,daemon=True).start()
 
     def grade(self,pid=None,code=None):
         pid=pid or self.selected
@@ -1377,6 +1401,7 @@ class REAWindow:
                 elif kind=="changed":
                     p=data; old=self.db.problem(p["id"])
                     if old and old["hash"]!=p["hash"]:
+                        self.publishable_hashes[p["id"]]=p["hash"]
                         self.db.update_code(p["id"],p["code"],p.get("cell_index")); self.refresh()
                         if self.selected==p["id"] and not self.code.edit_modified():
                             self.code.delete("1.0","end"); self.code.insert("1.0",p["code"])
@@ -1387,6 +1412,19 @@ class REAWindow:
                 elif kind=="graded":
                     pid,(v,detail,elapsed,rows),code=data
                     self.db.update_code(pid,code); self.db.record(pid,v,detail,elapsed,rows); self.refresh()
+                    # Never publish an untested or failing notebook. Only the exact
+                    # saved version that earned AC is eligible for GitHub sync.
+                    if (v=="AC" and self.git_sync.get()
+                        and self.publishable_hashes.get(pid)==digest(code)
+                        and pid not in self.publishing):
+                        self.publishing.add(pid)
+                        def publish(target_id=pid,target_path=self.db.problem(pid)["path"]):
+                            try:
+                                result=git_publish_notebook(Path(target_path),target_id)
+                                self.events.put(("published",(target_id,result,None)))
+                            except Exception as exc:
+                                self.events.put(("published",(target_id,None,str(exc))))
+                        threading.Thread(target=publish,daemon=True).start()
                     if self.selected==pid:
                         self.result.set(f"{v} · {detail} · {elapsed:.3f}s")
                         self.refresh_cases(); self.refresh_history()
@@ -1403,6 +1441,7 @@ class REAWindow:
                         self.status.set(f"{pid}: 공개 예제 {len(pairs)}개 가져옴")
                 elif kind=="published":
                     pid,result,error=data
+                    self.publishing.discard(pid)
                     if error:
                         self.status.set(f"{pid}: GitHub 반영 실패")
                         messagebox.showwarning("GitHub 원격 반영 실패",error)
