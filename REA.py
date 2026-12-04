@@ -490,12 +490,11 @@ def _limits(memory_mb, time_limit, output_mb):
 
 
 def _windows_job_limit(process, memory_mb):
-    """Apply a per-process memory cap and kill descendants when the job closes."""
+    """Try a Job Object; return None when the host disallows nested job assignment."""
     import ctypes
     from ctypes import wintypes
 
     size_t = ctypes.c_size_t
-    ulong_ptr = ctypes.c_size_t
 
     class IO_COUNTERS(ctypes.Structure):
         _fields_ = [(name,ctypes.c_ulonglong) for name in (
@@ -511,7 +510,7 @@ def _windows_job_limit(process, memory_mb):
             ("MinimumWorkingSetSize",size_t),
             ("MaximumWorkingSetSize",size_t),
             ("ActiveProcessLimit",wintypes.DWORD),
-            ("Affinity",ulong_ptr),
+            ("Affinity",size_t),
             ("PriorityClass",wintypes.DWORD),
             ("SchedulingClass",wintypes.DWORD),
         ]
@@ -539,21 +538,58 @@ def _windows_job_limit(process, memory_mb):
     kernel32.TerminateJobObject.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+
     job = kernel32.CreateJobObjectW(None,None)
     if not job:
-        raise OSError(ctypes.get_last_error(),"CreateJobObjectW failed")
+        return None,kernel32
     info = EXTENDED_LIMIT()
     info.BasicLimitInformation.LimitFlags = 0x00000100 | 0x00002000
     info.ProcessMemoryLimit = int(memory_mb)*1024*1024
     if not kernel32.SetInformationJobObject(job,9,ctypes.byref(info),ctypes.sizeof(info)):
-        error = ctypes.get_last_error()
         kernel32.CloseHandle(job)
-        raise OSError(error,"SetInformationJobObject failed")
+        return None,kernel32
     if not kernel32.AssignProcessToJobObject(job,wintypes.HANDLE(int(process._handle))):
-        error = ctypes.get_last_error()
+        # Nested Job Objects may be prohibited by CI runners or managed PCs.
+        # The caller falls back to GetProcessMemoryInfo polling for this process.
         kernel32.CloseHandle(job)
-        raise OSError(error,"AssignProcessToJobObject failed")
+        return None,kernel32
     return job,kernel32
+
+
+def _windows_process_memory_bytes(process):
+    """Return this process's private commit usage (bytes) on Windows."""
+    import ctypes
+    from ctypes import wintypes
+
+    size_t = ctypes.c_size_t
+
+    class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+        _fields_ = [
+            ("cb",wintypes.DWORD),
+            ("PageFaultCount",wintypes.DWORD),
+            ("PeakWorkingSetSize",size_t),
+            ("WorkingSetSize",size_t),
+            ("QuotaPeakPagedPoolUsage",size_t),
+            ("QuotaPagedPoolUsage",size_t),
+            ("QuotaPeakNonPagedPoolUsage",size_t),
+            ("QuotaNonPagedPoolUsage",size_t),
+            ("PagefileUsage",size_t),
+            ("PeakPagefileUsage",size_t),
+            ("PrivateUsage",size_t),
+        ]
+
+    psapi = ctypes.WinDLL("psapi",use_last_error=True)
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),wintypes.DWORD
+    ]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    counters = PROCESS_MEMORY_COUNTERS_EX()
+    counters.cb = ctypes.sizeof(counters)
+    handle = wintypes.HANDLE(int(process._handle))
+    if not psapi.GetProcessMemoryInfo(handle,ctypes.byref(counters),counters.cb):
+        raise OSError(ctypes.get_last_error(),"GetProcessMemoryInfo failed")
+    return int(counters.PrivateUsage)
+
 
 
 def _kill_process(process, job=None, kernel32=None):
@@ -628,6 +664,15 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                     if err_size > 2*1024*1024:
                         verdict = "OLE"
                         break
+                    if os.name == "nt":
+                        try:
+                            if _windows_process_memory_bytes(process) > int(memory_mb)*1024*1024:
+                                verdict = "MLE"
+                                break
+                        except OSError as exc:
+                            verdict = "JE"
+                            windows_memory_error = f"{type(exc).__name__}: {exc}"
+                            break
                     if time.monotonic() > deadline:
                         verdict = "TLE"
                         break
@@ -647,7 +692,14 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                 out_size = os.fstat(stdout_file.fileno()).st_size
                 err_size = os.fstat(stderr_file.fileno()).st_size
                 if verdict:
-                    detail = "출력 제한 초과" if verdict == "OLE" else "시간 제한 초과"
+                    if verdict == "OLE":
+                        detail = "출력 제한 초과"
+                    elif verdict == "MLE":
+                        detail = "메모리 제한 초과"
+                    elif verdict == "JE":
+                        detail = windows_memory_error
+                    else:
+                        detail = "시간 제한 초과"
                     return verdict,detail,elapsed,None
                 if out_size > max_output or err_size > 2*1024*1024:
                     return "OLE","출력 제한 초과",elapsed,None
