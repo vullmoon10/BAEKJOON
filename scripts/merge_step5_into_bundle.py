@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from REA import import_zip, merge_official_step5
 
 
 def main() -> None:
-    archive_path = Path("BOJ-Study-full.zip")
-    supplement_path = Path("BOJ-Study-Step-05")
+    archive_path = ROOT / "BOJ-Study-full.zip"
+    supplement_path = ROOT / "BOJ-Study-Step-05"
     if not archive_path.is_file():
         raise FileNotFoundError(archive_path)
     if not supplement_path.is_dir():
@@ -24,7 +28,7 @@ def main() -> None:
         raise RuntimeError(f"5단계 추가 개수가 예상과 다름: {added}")
 
     with tempfile.NamedTemporaryFile(
-        prefix="BOJ-Study-full-", suffix=".zip", dir=archive_path.parent, delete=False
+        prefix="BOJ-Study-full-", suffix=".zip", dir=ROOT, delete=False
     ) as handle:
         temporary_archive = Path(handle.name)
 
