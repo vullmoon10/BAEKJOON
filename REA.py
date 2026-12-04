@@ -582,7 +582,7 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
         process,job,kernel32 = None,None,None
         verdict = None
         try:
-            with inp.open("rb") as stdin_file, (root/"stdout.bin").open("wb") as stdout_file, (root/"stderr.bin").open("wb") as stderr_file:
+            with inp.open("rb") as stdin_file, (root/"stdout.bin").open("w+b") as stdout_file, (root/"stderr.bin").open("w+b") as stderr_file:
                 kwargs = {}
                 if os.name == "nt":
                     kwargs["creationflags"] = getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0)
@@ -739,9 +739,10 @@ def self_test():
         ("output OLE","print('x' * 2_000_000)","","","OLE",2.0)]
     ok=True
     for name,code,stdin,expected,want,tl in tests:
-        got=judge(code,[{"name":"test","input":stdin,"expected":expected}],tl,256,1)[0]
+        result=judge(code,[{"name":"test","input":stdin,"expected":expected}],tl,256,1)
+        got=result[0]
         passed=got==want; ok &= passed
-        print(("PASS" if passed else "FAIL"),name,"expected",want,"got",got)
+        print(("PASS" if passed else "FAIL"),name,"expected",want,"got",got,"detail",result[1])
     got=judge("print(1)",[],1.5,256,1)[0]; passed=got=="NO_TEST_DATA"; ok &= passed
     print(("PASS" if passed else "FAIL"),"no test data",got)
     sample=[{"name":"spaces","input":"","expected":"1  2\n"}]
