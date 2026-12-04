@@ -1030,9 +1030,17 @@ def self_test():
             archive_path = temp_path/"notebooks.zip"
             with zipfile.ZipFile(archive_path,"w",zipfile.ZIP_DEFLATED) as archive:
                 archive.write(Path(p["path"]),arcname="1000.ipynb")
+                archive.writestr("catalog.json",json.dumps({
+                    "source":"boj","problem_count":1,
+                    "steps":[{"step_id":1,"title":"입출력","url":"https://www.acmicpc.net/step/1",
+                        "problems":[{"problem_id":"1000","title":"Catalog A+B",
+                            "url":"https://www.acmicpc.net/problem/1000"}]}]
+                },ensure_ascii=False))
             extracted,zip_errors = import_zip(archive_path)
             zip_found,scan_errors = scan(extracted)
-            passed = len(zip_found)==1 and zip_found[0]["id"]=="1000"
+            passed = (len(zip_found)==1 and zip_found[0]["id"]=="1000"
+                      and zip_found[0]["title"]=="Catalog A+B"
+                      and not scan_errors)
             ok &= passed
             print(("PASS" if passed else "FAIL"),"ZIP import + notebook scan",
                   f"found={len(zip_found)} errors={len(zip_errors)+len(scan_errors)}")
