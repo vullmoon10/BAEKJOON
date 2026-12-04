@@ -41,7 +41,7 @@ from urllib.request import Request, urlopen
 
 APP = "REA"
 FULL_NAME = "Reverse Engineering Anything"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 DEFAULTS = {"time_limit": 2.0, "memory_mb": 256, "output_mb": 16}
 POLL = 1.0
 STABLE = 0.8
@@ -452,6 +452,11 @@ def write_notebook_solution(problem, code):
     raw = path.read_bytes()
     if len(raw) > MAX_NOTEBOOK:
         raise ValueError("Notebook exceeds configured size limit")
+    current = notebook_info(raw,str(path))
+    if current and str(current["id"]) != str(problem["id"]):
+        raise ValueError(
+            f"선택한 문제 ID({problem['id']})와 실제 노트북 ID({current['id']})가 달라 저장을 중단했어."
+        )
     doc = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(doc,dict) or not isinstance(doc.get("cells"),list):
         raise ValueError("Invalid notebook structure")
@@ -899,6 +904,19 @@ def self_test():
     exact=judge("print('1 2')",sample,1.5,256,1,True)[0]
     passed=token=="AC" and exact=="WA"; ok &= passed
     print(("PASS" if passed else "FAIL"),"strict/token comparison",token,exact)
+    parser = BOJSampleParser()
+    parser.feed(
+        '<pre id="sample-input-1">1 2\\n</pre>'
+        '<pre id="sample-output-1">3\\n</pre>'
+        '<pre id="sample-input-2">&lt;tag&gt;</pre>'
+        '<pre id="sample-output-2">&amp;</pre>'
+    )
+    sample_ok = parser.samples.get(("input",1))=="1 2\\n"
+    sample_ok &= parser.samples.get(("output",1))=="3\\n"
+    sample_ok &= parser.samples.get(("input",2))=="<tag>"
+    sample_ok &= parser.samples.get(("output",2))=="&"
+    ok &= sample_ok
+    print(("PASS" if sample_ok else "FAIL"),"BOJ public sample HTML parser")
     # Notebook regression tests: import/scan 572 files, safe save, corrupt input,
     # ZIP ingestion, and SQLite persistence across Database instances.
     original_data_dir = data_dir
@@ -1127,14 +1145,15 @@ class REAWindow:
 
     def import_boj_samples(self):
         if not self.selected:return
-        p=self.db.problem(self.selected)
-        self.status.set(f"{self.selected}: BOJ 공개 예제 가져오는 중...")
+        pid=self.selected
+        p=self.db.problem(pid)
+        self.status.set(f"{pid}: BOJ 공개 예제 가져오는 중...")
         def worker():
             try:
                 pairs=fetch_boj_samples(p["url"])
-                self.events.put(("samples_imported",(self.selected,pairs,None)))
+                self.events.put(("samples_imported",(pid,pairs,None)))
             except Exception as exc:
-                self.events.put(("samples_imported",(self.selected,[],str(exc))))
+                self.events.put(("samples_imported",(pid,[],str(exc))))
         threading.Thread(target=worker,daemon=True).start()
 
     def delete_case(self):
