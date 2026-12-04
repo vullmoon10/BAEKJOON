@@ -395,9 +395,8 @@ def write_notebook_solution(problem, code):
     if not isinstance(doc,dict) or not isinstance(doc.get("cells"),list):
         raise ValueError("Invalid notebook structure")
     cells = doc["cells"]
-    index = problem.get("cell_index")
-    if not isinstance(index,int) or not (0 <= index < len(cells)) or cells[index].get("cell_type") != "code":
-        index,old_source = _solution_cell(cells)
+    # Re-detect the target so moved cells cannot cause accidental overwrites.
+    index,old_source = _solution_cell(cells)
     if index is not None and cells[index].get("cell_type") == "code":
         cell = cells[index]
         cell["source"] = code
@@ -423,7 +422,8 @@ def write_notebook_solution(problem, code):
     payload = json.dumps(doc,ensure_ascii=False,indent=2)+"\n"
     temp = path.with_name(path.name+".rea-tmp")
     try:
-        temp.write_text(payload,encoding="utf-8",newline="\n")
+        with temp.open("w",encoding="utf-8",newline="\n") as handle:
+            handle.write(payload)
         os.replace(temp,path)
     finally:
         try:
@@ -441,8 +441,8 @@ def git_publish_notebook(path: Path, problem_id: str):
         raise RuntimeError("Git이 설치되어 있지 않아 원격 반영을 할 수 없음")
     path = path.resolve()
 
-    def call(args,timeout=30):
-        result = subprocess.run([git,"-C",str(path.parent),*args],capture_output=True,
+    def call(args,timeout=30,cwd=None):
+        result = subprocess.run([git,"-C",str(cwd or path.parent),*args],capture_output=True,
                                 text=True,encoding="utf-8",errors="replace",timeout=timeout)
         if result.returncode:
             message = (result.stderr or result.stdout or "git 명령 실패").strip()
@@ -458,14 +458,14 @@ def git_publish_notebook(path: Path, problem_id: str):
     if not branch:
         raise RuntimeError("detached HEAD 상태라 브랜치에 반영할 수 없음")
     call(["remote","get-url","origin"])
-    call(["add","--",relative])
+    call(["add","--",relative],cwd=root)
     staged = subprocess.run([git,"-C",str(root),"diff","--cached","--quiet","--",relative])
     if staged.returncode == 0:
         return "원격 반영할 변경 사항이 없음"
     if staged.returncode not in (0,1):
         raise RuntimeError("Git stage 상태 확인 실패")
     message = f"REA: save BOJ {problem_id} notebook"
-    call(["-c","core.quotepath=false","commit","-m",message,"--",relative],timeout=60)
+    call(["-c","core.quotepath=false","commit","-m",message,"--",relative],timeout=60,cwd=root)
     try:
         call(["push","-u","origin",branch],timeout=90)
     except Exception as exc:
@@ -641,6 +641,10 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                 if code_rc:
                     if "MemoryError" in stderr:
                         return "MLE",stderr,elapsed,None
+                    if os.name != "nt" and code_rc == -getattr(signal,"SIGXFSZ",25):
+                        return "OLE","출력 파일 크기 제한 초과",elapsed,None
+                    if os.name != "nt" and code_rc == -getattr(signal,"SIGXCPU",24):
+                        return "TLE","CPU 시간 제한 초과",elapsed,None
                     if os.name == "nt" and (int(code_rc)&0xFFFFFFFF) in (0xC0000017,0xC000012D):
                         return "MLE",stderr or "Windows Job Object memory limit exceeded",elapsed,None
                     if os.name != "nt" and code_rc == -getattr(signal,"SIGKILL",9):
@@ -985,15 +989,17 @@ class REAWindow:
         self.batch_running=True; strict=self.strict.get()
         self.status.set(f"전체 채점 준비: {len(problems)}개")
         def worker():
-            for index,p in enumerate(problems,1):
-                pid=p["id"]; cases=self.db.cases(pid)
-                result=judge(p["code"] or "",cases,
-                    float(self.db.setting(f"{pid}:time",2.0)),
-                    int(self.db.setting(f"{pid}:memory",256)),
+            try:
+                for index,p in enumerate(problems,1):
+                    pid=p["id"]; cases=self.db.cases(pid)
+                    result=judge(p["code"] or "",cases,
+                        float(self.db.setting(f"{pid}:time",2.0)),
+                        int(self.db.setting(f"{pid}:memory",256)),
                     int(self.db.setting(f"{pid}:output",16)),strict)
-                self.events.put(("graded",(pid,result,p["code"] or "")))
-                self.events.put(("batch_progress",(index,len(problems),pid)))
-            self.events.put(("batch_done",None))
+                    self.events.put(("graded",(pid,result,p["code"] or "")))
+                    self.events.put(("batch_progress",(index,len(problems),pid)))
+            finally:
+                self.events.put(("batch_done",None))
         threading.Thread(target=worker,daemon=True).start()
 
     def load_folder(self):
