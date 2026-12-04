@@ -22,7 +22,7 @@ jobs:
       - run: PYTHONPATH=. pytest -q
       - name: Verify bundled BOJ notebook archive
         run: |
-          python -c 'from pathlib import Path; from REA import import_zip, scan; root, errors = import_zip(Path("BOJ-Study-full.zip")); problems, warnings = scan(root); files = list(root.rglob("*.ipynb")); assert not errors, errors; assert len(files) == 572, f"expected 572 notebook files, got {len(files)}"; assert len(problems) == 569, f"expected 569 unique BOJ IDs, got {len(problems)}"; assert (root / "catalog.json").is_file(); stage5 = [s for s in __import__("json").loads((root / "catalog.json").read_text(encoding="utf-8"))["steps"] if s.get("step_id") == 5]; assert len(stage5) == 1 and len(stage5[0]["problems"]) == 11; print(f"Verified {len(files)} notebook files, {len(problems)} unique BOJ IDs, and all 11 step 5 problems; {len(warnings)} duplicate/catalog notices")'
+          python -c 'from pathlib import Path; import hashlib; from REA import import_zip, scan; a=Path("BOJ-Study-full.zip"); b=Path("study.zip"); assert a.is_file() and b.is_file(); assert hashlib.sha256(a.read_bytes()).digest() == hashlib.sha256(b.read_bytes()).digest(), "study.zip must match BOJ-Study-full.zip"; root, errors = import_zip(b); problems, warnings = scan(root); files = list(root.rglob("*.ipynb")); assert not errors, errors; assert len(files) == 572, f"expected 572 notebook files, got {len(files)}"; assert len(problems) == 569, f"expected 569 unique BOJ IDs, got {len(problems)}"; assert (root / "catalog.json").is_file(); stage5 = [s for s in __import__("json").loads((root / "catalog.json").read_text(encoding="utf-8"))["steps"] if s.get("step_id") == 5]; assert len(stage5) == 1 and len(stage5[0]["problems"]) == 11; print(f"Verified {len(files)} notebook files, {len(problems)} unique BOJ IDs, and all 11 step 5 problems; {len(warnings)} duplicate/catalog notices")'
       - name: Live BOJ collection smoke test
         run: |
           python -m rea.adapters.boj --output "$RUNNER_TEMP/boj-smoke" --max-steps 1 --max-problems 5
@@ -32,7 +32,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add BOJ-Study-full.zip
+          git add BOJ-Study-full.zip study.zip
           if ! git diff --cached --quiet; then
             git commit -m "Add BOJ step 5 to bundled problem set"
             git push origin "HEAD:${GITHUB_REF}"
