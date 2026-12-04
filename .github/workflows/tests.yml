@@ -17,8 +17,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e . pytest
-      - name: Merge official step 5 into the existing notebook bundle
-        run: python scripts/merge_step5_into_bundle.py
       - run: PYTHONPATH=. pytest -q
       - name: Verify bundled BOJ notebook archive
         run: |
