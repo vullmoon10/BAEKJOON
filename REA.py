@@ -77,7 +77,8 @@ class Database:
             PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS problems(
               id TEXT PRIMARY KEY,title TEXT,url TEXT,path TEXT,code TEXT,hash TEXT,
-              verdict TEXT DEFAULT '미채점',last_run TEXT DEFAULT '',cell_index INTEGER);
+              verdict TEXT DEFAULT '미채점',last_run TEXT DEFAULT '',cell_index INTEGER,
+              step_id INTEGER,step_title TEXT);
             CREATE TABLE IF NOT EXISTS cases(
               case_id INTEGER PRIMARY KEY AUTOINCREMENT,problem_id TEXT,name TEXT,
               input TEXT,expected TEXT);
@@ -93,6 +94,10 @@ class Database:
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(problems)")}
             if "cell_index" not in columns:
                 self.db.execute("ALTER TABLE problems ADD COLUMN cell_index INTEGER")
+            if "step_id" not in columns:
+                self.db.execute("ALTER TABLE problems ADD COLUMN step_id INTEGER")
+            if "step_title" not in columns:
+                self.db.execute("ALTER TABLE problems ADD COLUMN step_title TEXT")
             self.db.commit()
 
     def setting(self, key, default):
@@ -117,13 +122,15 @@ class Database:
     def put_problem(self, p):
         with self.lock:
             self.db.execute("""INSERT INTO problems
-                (id,title,url,path,code,hash,cell_index)
-                VALUES(?,?,?,?,?,?,?)
+                (id,title,url,path,code,hash,cell_index,step_id,step_title)
+                VALUES(?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET
                   title=excluded.title,url=excluded.url,path=excluded.path,
                   code=excluded.code,hash=excluded.hash,
-                  cell_index=excluded.cell_index""",
-                (p["id"],p["title"],p["url"],p["path"],p["code"],p["hash"],p.get("cell_index")))
+                  cell_index=excluded.cell_index,step_id=excluded.step_id,
+                  step_title=excluded.step_title""",
+                (p["id"],p["title"],p["url"],p["path"],p["code"],p["hash"],
+                 p.get("cell_index"),p.get("step_id"),p.get("step_title")))
             self.db.commit()
 
     def problems(self):
@@ -341,6 +348,8 @@ def _read_catalog(root: Path):
                 index[pid] = {
                     "title":str(problem.get("title") or "").strip(),
                     "url":str(problem.get("url") or "").strip(),
+                    "step_id":step.get("step_id"),
+                    "step_title":str(step.get("title") or step.get("step_title") or "").strip(),
                 }
         warnings = []
         declared = catalog.get("problem_count")
@@ -393,6 +402,8 @@ def scan(root: Path):
     for item in found:
         metadata = catalog.get(item["id"])
         if metadata:
+            item["step_id"] = metadata.get("step_id")
+            item["step_title"] = metadata.get("step_title") or ""
             if metadata.get("title"):
                 item["title"] = metadata["title"]
             if metadata.get("url") and re.fullmatch(
@@ -405,7 +416,13 @@ def scan(root: Path):
     if missing:
         errors.append((str(root/"catalog.json"),
             f"카탈로그에는 있지만 노트북이 없는 문제 {len(missing)}개"))
-    found.sort(key=lambda p:(int(p["id"]),p["id"]))
+    for item in found:
+        if item.get("step_id") is None:
+            match = re.search(r"(?:step[-_ ]?0*(\d+)|0*(\d+)[_ .-])",str(item.get("path","")),re.I)
+            if match:
+                item["step_id"] = int(match.group(1) or match.group(2))
+                item["step_title"] = item.get("step_title") or f"{item['step_id']}단계"
+    found.sort(key=lambda p:(int(p["step_id"] or 9999),int(p["id"]),p["id"]))
     return found,errors
 
 
@@ -1293,6 +1310,11 @@ class REAWindow:
         pan.add(left,weight=1); pan.add(right,weight=3)
         self.query=tk.StringVar(); ttk.Label(left,text="문제 검색").pack(anchor="w")
         ent=ttk.Entry(left,textvariable=self.query); ent.pack(fill="x",pady=4)
+        ttk.Label(left,text="문제집 단계").pack(anchor="w",pady=(5,0))
+        self.step_filter=tk.StringVar(value="전체 단계")
+        self.step_combo=ttk.Combobox(left,textvariable=self.step_filter,state="readonly")
+        self.step_combo.pack(fill="x",pady=3)
+        self.step_combo.bind("<<ComboboxSelected>>",lambda _e:self.refresh())
         self.query.trace_add("write",lambda *_:self.refresh())
         self.tree=ttk.Treeview(left,columns=("id","title","verdict"),show="headings")
         for col,label,width in (("id","ID",65),("title","제목",220),("verdict","판정",85)):
@@ -1414,8 +1436,26 @@ class REAWindow:
 
     def refresh(self):
         q=self.query.get().lower().strip()
+        problems=self.db.problems()
+        steps={}
+        for p in problems:
+            sid=p.get("step_id")
+            if sid is not None:
+                steps[int(sid)]=p.get("step_title") or f"{sid}단계"
+        choices=["전체 단계"]+[f"{sid}단계 · {steps[sid]}" for sid in sorted(steps)]
+        if hasattr(self,"step_combo"):
+            current=self.step_filter.get()
+            self.step_combo["values"]=choices
+            if current not in choices:
+                self.step_filter.set("전체 단계")
+        selected=self.step_filter.get() if hasattr(self,"step_filter") else "전체 단계"
+        selected_id=None
+        if selected!="전체 단계":
+            try:selected_id=int(selected.split("단계",1)[0])
+            except ValueError:pass
         for item in self.tree.get_children(): self.tree.delete(item)
-        for p in self.db.problems():
+        for p in problems:
+            if selected_id is not None and p.get("step_id")!=selected_id: continue
             if q and q not in (p["id"]+" "+p["title"]).lower(): continue
             self.tree.insert("","end",iid=p["id"],values=(p["id"],p["title"],p["verdict"]))
 
