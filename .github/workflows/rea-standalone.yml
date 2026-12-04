@@ -1,0 +1,42 @@
+name: REA standalone validation
+
+on:
+  push:
+    branches: ["rea/standalone-app"]
+    paths:
+      - "REA.py"
+      - "tests/**"
+      - ".github/workflows/rea-standalone.yml"
+  pull_request:
+    paths:
+      - "REA.py"
+      - "tests/**"
+      - ".github/workflows/rea-standalone.yml"
+  workflow_dispatch:
+
+jobs:
+  standalone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: windows-latest
+            python: "3.12"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile standalone app
+        run: python -m py_compile REA.py
+      - name: Run local judge self-test
+        run: python REA.py --self-test
+      - name: Install test runner
+        run: python -m pip install pytest
+      - name: Test notebook import, persistence, limits and Git sync
+        run: python -m pytest -q tests/test_rea_standalone.py tests/test_rea_standalone_extra.py

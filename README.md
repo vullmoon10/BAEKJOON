@@ -157,3 +157,27 @@ pytest -q
 ```
 
 GitHub Actions runs the unit suite and a bounded live smoke test (one step, up to five problems). The smoke test is not a full-catalog collection.
+
+
+## Standalone desktop app (REA.py)
+
+The repository also provides a single-file desktop application. It uses only the Python standard library; install packages are not required.
+
+Requirements: Python 3.10+ with Tkinter.
+
+```powershell
+py -3 REA.py
+```
+
+Choose the folder containing your BOJ `.ipynb` collection, or import a ZIP. REA scans recursively and matches a problem by notebook metadata, BOJ URL, heading, or filename. Use **저장 + 채점** to write the edited solution into the notebook's solution cell, clear stale cell outputs, and run its local test cases. A folder of matching `.in`/`.out` files can be imported in one operation. **전체 채점** runs all loaded problems.
+
+Useful command-line checks:
+
+```powershell
+py -3 REA.py --self-test
+py -3 REA.py --scan .\\BOJ_Study
+```
+
+The local judge supports token-based comparison (BOJ-style whitespace handling) or exact comparison, per-problem time/memory/output limits, and per-test verdict history. POSIX uses resource limits; Windows uses a Job Object memory cap when the host permits it, with private-memory polling as a fallback on managed systems that block nested Job Objects. In fallback mode the limit measures the submitted Python process, not any child processes. GitHub publishing is optional: enable **저장 시 GitHub 원격 반영** only when the notebook is inside a Git repository with an `origin` remote and your Git credential helper is configured. It commits the selected notebook on the current branch and never force-pushes; remote conflicts or missing permissions leave the local notebook intact.
+
+**Important:** REA does not submit to the BOJ online judge or access BOJ account credentials. It grades only against the local test cases you provide. Running code is not a hardened security sandbox, so only run code you trust.
