@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>REA — Reverse Engineering Anything</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#121a2d;--panel2:#18233a;--line:#283651;--text:#e8eefb;--muted:#9eacc5;--accent:#7c9cff;--good:#54d6a0;--bad:#ff8585}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{padding:18px 22px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:#0e1628}
+h1{font-size:20px;margin:0}h1 span{color:var(--accent)}.sub{color:var(--muted);font-size:12px}
+button,.filebtn,select,input,textarea{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:9px 11px}
+button,.filebtn{cursor:pointer}button:hover,.filebtn:hover{border-color:var(--accent)}button.primary{background:#304b91;border-color:#5878cf}
+button:disabled{opacity:.45;cursor:not-allowed}
+main{display:grid;grid-template-columns:290px minmax(0,1fr);gap:14px;padding:14px;max-width:1600px;margin:auto}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;min-width:0}
+.panelhead{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.panelbody{padding:14px}.muted{color:var(--muted)}.small{font-size:12px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{min-width:0}
+#sidebar{min-height:70vh}#problemList{max-height:68vh;overflow:auto}
+.step{padding:8px 10px;color:var(--muted);font-weight:700;border-top:1px solid #202c43}
+.problem{width:100%;display:flex;justify-content:space-between;text-align:left;border:0;border-radius:0;background:transparent;padding:8px 10px;color:var(--text)}
+.problem:hover,.problem.active{background:#223354}.problem small{color:var(--muted)}
+.content{display:grid;gap:14px;min-width:0}.statline{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+input[type=text]{min-width:180px;flex:1}textarea{width:100%;min-height:320px;resize:vertical;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:4}
+.casegrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.casegrid textarea{min-height:110px}
+#output{white-space:pre-wrap;background:#080d18;border:1px solid var(--line);padding:12px;border-radius:8px;min-height:70px;overflow:auto}
+.verdict{font-weight:800}.ac{color:var(--good)}.wa,.err{color:var(--bad)}
+.notice{padding:10px 12px;border:1px solid #66562e;background:#2a2416;color:#f4d99a;border-radius:8px;font-size:12px}
+footer{padding:14px 22px;color:var(--muted);font-size:12px;text-align:center}
+.hidden{display:none!important}
+@media(max-width:850px){main{grid-template-columns:1fr}#sidebar{min-height:0}#problemList{max-height:34vh}.casegrid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div><h1><span>REA</span> — Reverse Engineering Anything</h1><div class="sub">BOJ adapter · Browser edition · local notebook workspace</div></div>
+<div class="row"><label class="filebtn">ZIP 열기<input id="zipInput" type="file" accept=".zip" hidden></label><label class="filebtn">폴더 열기<input id="folderInput" type="file" webkitdirectory multiple hidden></label><button id="exportBtn" disabled>수정본 ZIP 내보내기</button></div></header>
+<main>
+<aside class="panel" id="sidebar"><div class="panelhead"><b>문제집</b><span id="count" class="small muted">0문제</span></div><div class="panelbody"><input id="filter" type="text" placeholder="문제 번호·이름 검색" style="width:100%"><div class="statline" style="margin:10px 0"><span id="stepCount">단계 0</span><span id="loadedFrom">불러온 파일 없음</span></div></div><div id="problemList"></div></aside>
+<section class="content">
+<div class="panel"><div class="panelhead"><b id="problemTitle">노트북을 불러와</b><div class="row"><a id="bojLink" class="small" href="#" target="_blank" rel="noopener">BOJ 문제 열기 ↗</a></div></div>
+<div class="panelbody"><div id="empty" class="muted">ZIP 또는 폴더를 열면 .ipynb를 문제 번호 기준으로 정리해 보여줘. catalog.json이 있으면 단계 메타데이터도 읽어.</div>
+<div id="editorArea" class="hidden"><div class="statline" style="margin-bottom:10px"><span id="metaPath"></span><span id="metaStep"></span><span id="dirtyState">저장 전</span></div><label class="small muted" for="code">풀이 코드 셀</label><textarea id="code" spellcheck="false"></textarea><div class="row" style="margin-top:10px"><button class="primary" id="saveBtn">노트북에 반영</button><button id="runBtn">테스트 실행</button><button id="resetBtn">원본 코드 복구</button></div></div></div></div>
+<div class="panel"><div class="panelhead"><b>테스트 케이스</b><div class="row"><button id="addCaseBtn" disabled>현재 입력/출력 추가</button><button id="clearCasesBtn" disabled>케이스 초기화</button></div></div><div class="panelbody"><div class="casegrid"><div><label class="small muted">표준 입력 (stdin)</label><textarea id="caseInput" style="min-height:110px" placeholder="테스트 입력"></textarea></div><div><label class="small muted">기대 출력 (stdout)</label><textarea id="caseExpected" style="min-height:110px" placeholder="기대 출력"></textarea></div></div><div id="caseList" class="small muted" style="margin-top:10px">문제를 선택하면 테스트 케이스가 표시돼.</div></div></div>
+<div class="panel"><div class="panelhead"><b>채점 결과</b><span id="verdict" class="verdict muted">대기</span></div><div class="panelbody"><div id="output">아직 실행한 테스트가 없어.</div><div class="small muted" style="margin-top:8px">브라우저 Python 런타임(Pyodide)을 사용해. 첫 실행에는 런타임 다운로드가 필요해.</div></div></div>
+<div class="notice">실행 환경 안내: 브라우저 기반 개인 학습용 채점기야. OS 수준 메모리 제한·BOJ 채점 서버 연동·자동 제출은 제공하지 않아. 신뢰할 수 있는 코드만 실행하고, 로컬 데이터는 현재 브라우저에 저장돼.</div>
+</section></main>
+<footer>REA · BOJ reference adapter · GitHub Pages static app</footer>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script>
+(()=> {
+"use strict";
+const $=id=>document.getElementById(id);
+const state={files:new Map(),problems:[],selected:null,cases:new Map(),pyodide:null,dirty:false,original:null};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function source(cell){const s=cell?.source??"";return Array.isArray(s)?s.join(""):String(s)}
+function setSource(cell,s){cell.source=s.split(/(?<=\n)/)}
+function getId(doc,path){const md=(doc.cells||[]).filter(c=>c.cell_type==="markdown").map(source).join("\n");let m=md.match(/acmicpc\.net\/problem\/(\d+)/);if(m)return m[1];m=md.match(/^\s*#+\s*(\d{1,7})\s*[.:]/m);if(m)return m[1];m=path.match(/(?:^|\/)(\d{1,7})(?:[_ .-]|\.ipynb)/);if(m)return m[1];m=path.match(/(?:BOJ[-_ ]?)(\d{1,7})/i);return m?m[1]:null}
+function titleOf(doc,id,path){for(const c of doc.cells||[]){if(c.cell_type==="markdown"){const line=source(c).split("\n").find(x=>x.trim());if(line)return line.replace(/^\s*#+\s*/,"").trim().slice(0,180)}}return path.split("/").pop().replace(/\.ipynb$/i,"")||"문제 "+id}
+function findSolution(doc){const cells=doc.cells||[];let found=-1;for(let i=0;i<cells.length;i++){if(cells[i].cell_type!=="code"||!source(cells[i]).trim())continue;const tags=cells[i].metadata?.tags||[];if(tags.some(t=>/solution|풀이/i.test(t)))found=i}
+if(found>=0)return found;
+for(let i=0;i<cells.length;i++)if(cells[i].cell_type==="markdown"&&/(내\s*풀이|나의\s*풀이|solution)/i.test(source(cells[i]))){for(let j=i+1;j<cells.length;j++){if(cells[j].cell_type==="markdown"&&/^\s*#+\s/m.test(source(cells[j])))break;if(cells[j].cell_type==="code")return j}}
+for(let i=cells.length-1;i>=0;i--)if(cells[i].cell_type==="code")return i;return -1}
+function stageFromPath(path){const m=path.match(/(?:step[-_ ]?0*(\d+)|0*(\d+)[_ .-])/i);return m?Number(m[1]||m[2]):null}
+async function addNotebook(path,bytes,catalog){try{if(bytes.byteLength>32*1024*1024)throw Error("32 MiB 초과");const doc=JSON.parse(new TextDecoder().decode(bytes));if(!Array.isArray(doc.cells))throw Error("ipynb 형식 아님");const id=getId(doc,path);if(!id)return;const old=state.problems.find(p=>p.id===id);const index=findSolution(doc);const md=catalog[id]||{};const p={id,path,doc,cellIndex:index,title:md.title||titleOf(doc,id,path),url:md.url||"https://www.acmicpc.net/problem/"+id,step:Number(md.step_id)||stageFromPath(path),stepTitle:md.step_title||md.step_title||""};if(old){if(source(doc.cells[index]||{}).length>source(old.doc.cells[old.cellIndex]||{}).length)state.problems[state.problems.indexOf(old)]=p}else state.problems.push(p)}catch(e){console.warn("skip",path,e)}}
+async function loadCatalog(bytes){try{const j=JSON.parse(new TextDecoder().decode(bytes));const out={};for(const st of j.steps||[])for(const p of st.problems||[])out[String(p.problem_id)]={title:p.title,url:p.url,step_id:st.step_id,step_title:st.title};return out}catch{return {}}}
+async function loadZip(file){if(!window.JSZip)throw Error("ZIP 라이브러리를 불러오지 못했어. 인터넷 연결을 확인해.");const zip=await JSZip.loadAsync(file);let catalog={};for(const [path,f] of Object.entries(zip.files))if(!f.dir&&path.split("/").pop().toLowerCase()==="catalog.json"){catalog=await loadCatalog(await f.async("uint8array"));break}
+state.files.clear();state.problems=[];for(const [path,f] of Object.entries(zip.files)){if(f.dir||!path.toLowerCase().endsWith(".ipynb"))continue;const bytes=await f.async("uint8array");state.files.set(path,bytes);await addNotebook(path,bytes,catalog)}}
+async function loadFolder(files){state.files.clear();state.problems=[];let catalog={};for(const f of files){const p=f.webkitRelativePath||f.name;if(p.split("/").pop().toLowerCase()==="catalog.json")catalog=await loadCatalog(new Uint8Array(await f.arrayBuffer()))}
+for(const f of files){const p=f.webkitRelativePath||f.name;if(!p.toLowerCase().endsWith(".ipynb"))continue;const b=new Uint8Array(await f.arrayBuffer());state.files.set(p,b);await addNotebook(p,b,catalog)}}
+function renderList(){const q=$("filter").value.toLowerCase();const list=$("problemList");list.innerHTML="";const sorted=[...state.problems].sort((a,b)=>(a.step||999)-(b.step||999)||Number(a.id)-Number(b.id));let last=Symbol();for(const p of sorted){if(!(p.id+" "+p.title+" "+p.step).toLowerCase().includes(q))continue;const group=p.step??"기타";if(group!==last){const d=document.createElement("div");d.className="step";d.textContent=typeof group==="number"?(p.stepTitle||group+"단계"):group;list.append(d);last=group}const b=document.createElement("button");b.className="problem"+(state.selected?.id===p.id?" active":"");b.innerHTML="<span>"+esc(p.id+". "+p.title)+"</span><small>"+(p.cellIndex>=0?"코드 있음":"코드 없음")+"</small>";b.onclick=()=>select(p);list.append(b)}
+$("count").textContent=state.problems.length+"문제";$("stepCount").textContent=new Set(state.problems.map(p=>p.step).filter(Boolean)).size+"단계"}
+function casesFor(id){if(!state.cases.has(id)){let saved={};try{saved=JSON.parse(localStorage.getItem("rea-cases-"+id)||"{}")}catch{}state.cases.set(id,saved)}return state.cases.get(id)}
+function select(p){if(state.dirty&&!confirm("저장하지 않은 코드가 있어. 문제를 바꿀까?"))return;state.selected=p;state.original=p.cellIndex>=0?source(p.doc.cells[p.cellIndex]):"";$("empty").classList.add("hidden");$("editorArea").classList.remove("hidden");$("problemTitle").textContent=p.id+". "+p.title;$("bojLink").href=p.url;$("metaPath").textContent=p.path;$("metaStep").textContent=p.step?(p.stepTitle||p.step+"단계"):"단계 정보 없음";$("code").value=state.original;$("dirtyState").textContent="저장 전";state.dirty=false;$("runBtn").disabled=p.cellIndex<0;$("addCaseBtn").disabled=false;$("clearCasesBtn").disabled=false;$("exportBtn").disabled=false;renderCases();renderList()}
+function renderCases(){const p=state.selected;if(!p)return;const cases=Object.entries(casesFor(p.id));$("caseList").innerHTML=cases.length?cases.map(([name,c])=>'<div class="row" style="padding:5px 0;border-top:1px solid var(--line)"><b>'+esc(name)+'</b><span class="muted">입력 '+esc(c.input.length)+'자 · 출력 '+esc(c.expected.length)+'자</span><button data-del="'+esc(name)+'">삭제</button></div>').join(""):"등록된 테스트 케이스가 없어.";for(const b of $("caseList").querySelectorAll("[data-del]"))b.onclick=()=>{const c=casesFor(p.id);delete c[b.dataset.del];saveCases(p.id,c);renderCases()}}
+function saveCases(id,c){state.cases.set(id,c);localStorage.setItem("rea-cases-"+id,JSON.stringify(c))}
+$("code").addEventListener("input",()=>{state.dirty=true;$("dirtyState").textContent="수정됨 · 아직 노트북에 반영 안 됨"});
+$("saveBtn").onclick=()=>{const p=state.selected;if(!p)return;if(p.cellIndex<0){alert("수정할 코드 셀이 없어. 이 노트북에는 코드 셀을 자동으로 추가하지 않아.");return}setSource(p.doc.cells[p.cellIndex],$("code").value);state.dirty=false;$("dirtyState").textContent="노트북 데이터에 반영됨 · ZIP 내보내기 필요";};
+$("resetBtn").onclick=()=>{if(state.selected){$("code").value=state.original;state.dirty=false;$("dirtyState").textContent="원본 코드로 복구됨"}};
+$("addCaseBtn").onclick=()=>{if(!state.selected)return;const name=prompt("테스트 이름 (예: sample-1)","case-"+(Object.keys(casesFor(state.selected.id)).length+1));if(!name)return;const c=casesFor(state.selected.id);c[name]={input:$("caseInput").value,expected:$("caseExpected").value};saveCases(state.selected.id,c);renderCases()};
+$("clearCasesBtn").onclick=()=>{if(state.selected&&confirm("이 문제의 브라우저 저장 테스트 케이스를 모두 지울까?")){saveCases(state.selected.id,{});renderCases()}};
+$("filter").oninput=renderList;
+$("zipInput").onchange=async e=>{const f=e.target.files[0];if(!f)return;try{await loadZip(f);$("loadedFrom").textContent=f.name;afterLoad()}catch(err){alert("ZIP 불러오기 실패: "+err.message)}};
+$("folderInput").onchange=async e=>{try{await loadFolder([...e.target.files]);$("loadedFrom").textContent="폴더 "+e.target.files.length+"개 파일";afterLoad()}catch(err){alert("폴더 불러오기 실패: "+err.message)}};
+function afterLoad(){state.problems.sort((a,b)=>(a.step||999)-(b.step||999)||Number(a.id)-Number(b.id));renderList();$("exportBtn").disabled=state.problems.length===0;if(state.problems.length)select(state.problems[0]);else alert("문제 ID를 인식한 노트북이 없어. 파일명이나 노트북 본문에서 BOJ 문제 번호를 찾을 수 있어야 해.")}
+$("exportBtn").onclick=async()=>{if(!window.JSZip){alert("ZIP 라이브러리를 불러오지 못했어.");return}if(state.dirty&&!confirm("현재 코드 수정사항을 노트북에 반영하고 내보낼까?"))return;if(state.dirty)$("saveBtn").click();const zip=new JSZip();for(const [path,bytes] of state.files){const p=state.problems.find(x=>x.path===path);if(p)zip.file(path,JSON.stringify(p.doc,null,1));else zip.file(path,bytes)}const blob=await zip.generateAsync({type:"blob"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="BOJ-Study-REA-edited.zip";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)};
+async function getPyodide(){if(state.pyodide)return state.pyodide;$("output").textContent="Python 런타임 다운로드 중…";const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js";document.head.append(s);await new Promise((ok,no)=>{s.onload=ok;s.onerror=()=>no(Error("Pyodide CDN 연결 실패"))});state.pyodide=await loadPyodide();return state.pyodide}
+$("runBtn").onclick=async()=>{const p=state.selected;if(!p)return;if(state.dirty){if(!confirm("코드 수정사항을 노트북에 반영하고 실행할까?"))return;$("saveBtn").click()}const tests=Object.entries(casesFor(p.id));if(!tests.length){alert("먼저 테스트 케이스를 추가해.");return}const btn=$("runBtn");btn.disabled=true;$("verdict").textContent="실행 중";$("verdict").className="verdict muted";let all=true,lines=[];try{const py=await getPyodide();for(const [name,t] of tests){const started=performance.now();py.globals.set("__rea_code",$("code").value);py.globals.set("__rea_input",t.input);let actual="";try{const result=py.runPython("import sys,io,contextlib\n__buf=io.StringIO()\n__old=sys.stdin\nsys.stdin=io.StringIO(__rea_input)\ntry:\n with contextlib.redirect_stdout(__buf):\n  exec(compile(__rea_code, '<REA>', 'exec'), {'__name__':'__main__'})\nfinally:\n sys.stdin=__old\n__buf.getvalue()");actual=result.toString();result.destroy()}catch(e){actual="실행 오류: "+e.message}const elapsed=(performance.now()-started)/1000;const norm=x=>x.trim().split(/\s+/).filter(Boolean).join(" ");const ok=actual.startsWith("실행 오류:")?false:norm(actual)===norm(t.expected);all&&=ok;lines.push((ok?"AC":"WA")+" · "+name+" · "+elapsed.toFixed(3)+"s\n"+(ok?"":("기대: "+t.expected+"\n실제: "+actual)))}$("output").textContent=lines.join("\n\n");$("verdict").textContent=all?"AC":"WA";$("verdict").className="verdict "+(all?"ac":"wa")}catch(e){$("output").textContent=e.stack||e.message;$("verdict").textContent="오류";$("verdict").className="verdict err"}finally{btn.disabled=false}};
+})();
+</script></body></html>
