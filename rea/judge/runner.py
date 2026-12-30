@@ -152,7 +152,6 @@ def run_case(
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     try:
-        input_data = input_path.read_bytes()
         expected = expected_path.read_bytes()
     except OSError as exc:
         return JudgeResult(case, "CONFIG_ERROR", 0.0, memory_limit_mb, str(exc))
@@ -237,7 +236,7 @@ def run_case(
                     else:
                         error_text = ""
                     return JudgeResult(case, verdict, elapsed, memory_limit_mb, error_text.strip())
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             if process is not None and process.poll() is None:
                 _kill_process(process)
                 process.wait()
