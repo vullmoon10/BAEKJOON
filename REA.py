@@ -686,9 +686,16 @@ def _limits(memory_mb, time_limit, output_mb, baseline_vms=0):
         memory += 64*1024*1024
     output = int(output_mb)*1024*1024
     cpu = max(1,math.ceil(float(time_limit)))
-    resource.setrlimit(resource.RLIMIT_AS,(memory,memory))
-    resource.setrlimit(resource.RLIMIT_CPU,(cpu,cpu+1))
-    resource.setrlimit(resource.RLIMIT_FSIZE,(output,output))
+    def apply_limit(kind,soft,hard):
+        _,inherited_hard = resource.getrlimit(kind)
+        if inherited_hard != resource.RLIM_INFINITY:
+            hard = min(hard,inherited_hard)
+            soft = min(soft,hard)
+        resource.setrlimit(kind,(soft,hard))
+
+    apply_limit(resource.RLIMIT_AS,memory,memory)
+    apply_limit(resource.RLIMIT_CPU,cpu,cpu+1)
+    apply_limit(resource.RLIMIT_FSIZE,output,output)
 
 
 def _windows_job_limit(process, memory_mb):
