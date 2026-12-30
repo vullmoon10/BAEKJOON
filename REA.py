@@ -1591,7 +1591,6 @@ class REAWindow:
                 elif kind=="changed":
                     p=data; old=self.db.problem(p["id"])
                     if old and old["hash"]!=p["hash"]:
-                        self.publishable_hashes[p["id"]]=p["hash"]
                         self.db.update_code(p["id"],p["code"],p.get("cell_index")); self.refresh()
                         if self.selected==p["id"] and not self.code.edit_modified():
                             self.code.delete("1.0","end"); self.code.insert("1.0",p["code"])
