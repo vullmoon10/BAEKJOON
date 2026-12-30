@@ -127,15 +127,15 @@ $("runBtn").onclick=async()=>{
     };
     worker.postMessage({type:"run",code:$("code").value,input:t.input});
    });
-   const norm=x=>String(x).trim().split(/\\s+/).filter(Boolean).join(" ");
+   const norm=x=>String(x).trim().split(/\s+/).filter(Boolean).join(" ");
    const ok=result.verdict==="OK"&&norm(result.output)===norm(t.expected);
    const verdict=result.verdict==="OK"?(ok?"AC":"WA"):result.verdict;
-   lines.push(verdict+" · "+name+" · "+result.elapsed.toFixed(3)+"s\\n"+(ok?"":("기대: "+t.expected+"\\n실제: "+result.output)));
+   lines.push(verdict+" · "+name+" · "+result.elapsed.toFixed(3)+"s\n"+(ok?"":("기대: "+t.expected+"\n실제: "+result.output)));
    if(result.verdict==="RUNTIME"){lines.push("런타임 오류: Pyodide 파일 다운로드 또는 초기화에 실패했어.");break}
    if(timedOut||workerFailed)break;
   }
   if(timedOut)lines.push("나머지 테스트는 시간 초과로 실행하지 않았어.");
-  $("output").textContent=lines.join("\\n\\n");
+  $("output").textContent=lines.join("\n\n");
   const failed=lines.some(line=>/^(WA|RE|TLE|OLE|RUNTIME) ·/.test(line));
   const runtimeError=lines.some(line=>line.startsWith("RUNTIME ·"));
   $("verdict").textContent=runtimeError?"런타임 오류":(timedOut?"TLE":(failed?"실패":"AC"));
