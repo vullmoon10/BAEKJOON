@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,13 +96,33 @@ def _kill_process(process: subprocess.Popen) -> None:
             pass
 
 
-def _read_output(stream, limit_mb: int) -> bytes:
-    stream.flush()
-    size = stream.tell()
-    if size > limit_mb * 1024 * 1024:
-        raise OverflowError("output limit exceeded")
-    stream.seek(0)
-    return stream.read()
+def _capture_stdout(stream, limit_bytes: int, process: subprocess.Popen, exceeded: threading.Event) -> bytearray:
+    captured = bytearray()
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        remaining = limit_bytes + 1 - len(captured)
+        if remaining > 0:
+            captured.extend(chunk[:remaining])
+        if len(captured) > limit_bytes and not exceeded.is_set():
+            exceeded.set()
+            _kill_process(process)
+    stream.close()
+    return captured
+
+
+def _capture_stderr(stream, limit_bytes: int = 2000) -> bytearray:
+    captured = bytearray()
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        remaining = limit_bytes - len(captured)
+        if remaining > 0:
+            captured.extend(chunk[:remaining])
+    stream.close()
+    return captured
 
 
 def run_case(
@@ -123,10 +144,24 @@ def run_case(
 
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        input_data = input_path.read_bytes()
+        expected = expected_path.read_bytes()
+    except OSError as exc:
+        return JudgeResult(case, "CONFIG_ERROR", 0.0, memory_limit_mb, str(exc))
+
     with tempfile.TemporaryDirectory(prefix="rea-judge-") as cache_dir:
         env["PYTHONPYCACHEPREFIX"] = cache_dir
         compile_cmd = [sys.executable, "-m", "py_compile", str(source)]
-        compiled = subprocess.run(compile_cmd, capture_output=True, text=True, env=env)
+        try:
+            compiled = subprocess.run(
+                compile_cmd, capture_output=True, text=True, env=env,
+                timeout=max(5.0, time_limit * 2),
+            )
+        except subprocess.TimeoutExpired:
+            return JudgeResult(case, "CE", 0.0, memory_limit_mb, "compilation timed out")
+        except OSError as exc:
+            return JudgeResult(case, "JUDGE_ERROR", 0.0, memory_limit_mb, str(exc))
         if compiled.returncode != 0:
             return JudgeResult(case, "CE", 0.0, memory_limit_mb, compiled.stderr.strip()[-2000:])
 
@@ -134,52 +169,95 @@ def run_case(
         start = time.perf_counter()
         job = None
         kernel32 = None
-        with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        process = None
+        try:
             kwargs = {}
             if os.name == "nt":
                 kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             else:
                 kwargs["preexec_fn"] = _preexec_limits(memory_limit_mb, time_limit, output_limit_mb)
                 kwargs["start_new_session"] = True
-            try:
-                process = subprocess.Popen(
-                    command, stdin=subprocess.PIPE, stdout=stdout_file,
-                    stderr=stderr_file, env=env, **kwargs
-                )
-                if os.name == "nt":
-                    job, kernel32 = _windows_job_limit(process, memory_limit_mb)
-                input_data = input_path.read_bytes()
-                try:
-                    process.communicate(input=input_data, timeout=time_limit)
-                except subprocess.TimeoutExpired:
-                    _kill_process(process)
-                    process.wait()
-                    return JudgeResult(case, "TLE", time.perf_counter() - start, memory_limit_mb)
-                elapsed = time.perf_counter() - start
-                try:
-                    actual = _read_output(stdout_file, output_limit_mb)
-                except OverflowError:
-                    return JudgeResult(case, "OLE", elapsed, memory_limit_mb, "stdout exceeded configured limit")
-                stderr_file.seek(0)
-                error_text = stderr_file.read(2000).decode("utf-8", errors="replace")
-                if process.returncode != 0:
-                    if os.name != "nt" and process.returncode in (-signal.SIGKILL, -signal.SIGSEGV):
-                        verdict = "MLE" if process.returncode == -signal.SIGKILL else "RE"
-                    else:
-                        verdict = "RE"
-                    return JudgeResult(case, verdict, elapsed, memory_limit_mb, error_text.strip())
-            except OSError as exc:
-                return JudgeResult(case, "JUDGE_ERROR", time.perf_counter() - start, memory_limit_mb, str(exc))
-            finally:
-                if job and kernel32:
-                    kernel32.CloseHandle(job)
 
-    expected = expected_path.read_bytes()
+            process = subprocess.Popen(
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env, **kwargs
+            )
+            if os.name == "nt":
+                job, kernel32 = _windows_job_limit(process, memory_limit_mb)
+
+            output_exceeded = threading.Event()
+            stdout_data = bytearray()
+            stderr_data = bytearray()
+
+            def write_input():
+                try:
+                    process.stdin.write(input_data)
+                    process.stdin.flush()
+                except (BrokenPipeError, OSError):
+                    pass
+                finally:
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+
+            stdin_thread = threading.Thread(target=write_input, daemon=True)
+            stdout_thread = threading.Thread(
+                target=lambda: stdout_data.extend(
+                    _capture_stdout(process.stdout, output_limit_mb * 1024 * 1024, process, output_exceeded)
+                ),
+                daemon=True,
+            )
+            stderr_thread = threading.Thread(
+                target=lambda: stderr_data.extend(_capture_stderr(process.stderr)),
+                daemon=True,
+            )
+            stdin_thread.start()
+            stdout_thread.start()
+            stderr_thread.start()
+
+            try:
+                process.wait(timeout=time_limit)
+            except subprocess.TimeoutExpired:
+                _kill_process(process)
+                process.wait()
+
+            stdin_thread.join(timeout=1)
+            stdout_thread.join(timeout=2)
+            stderr_thread.join(timeout=2)
+            elapsed = time.perf_counter() - start
+
+            if output_exceeded.is_set():
+                return JudgeResult(case, "OLE", elapsed, memory_limit_mb, "stdout exceeded configured limit")
+            if process.returncode is None:
+                _kill_process(process)
+                process.wait()
+                return JudgeResult(case, "JUDGE_ERROR", elapsed, memory_limit_mb, "process did not terminate cleanly")
+            if elapsed >= time_limit and process.returncode != 0:
+                return JudgeResult(case, "TLE", elapsed, memory_limit_mb)
+            if process.returncode != 0:
+                if os.name != "nt" and process.returncode in (-signal.SIGKILL, -signal.SIGSEGV):
+                    verdict = "MLE" if process.returncode == -signal.SIGKILL else "RE"
+                elif os.name != "nt" and process.returncode == -signal.SIGXCPU:
+                    verdict = "TLE"
+                else:
+                    verdict = "RE"
+                error_text = bytes(stderr_data).decode("utf-8", errors="replace")
+                return JudgeResult(case, verdict, elapsed, memory_limit_mb, error_text.strip())
+        except OSError as exc:
+            if process is not None and process.poll() is None:
+                _kill_process(process)
+                process.wait()
+            return JudgeResult(case, "JUDGE_ERROR", time.perf_counter() - start, memory_limit_mb, str(exc))
+        finally:
+            if job and kernel32:
+                kernel32.CloseHandle(job)
+
+    actual = bytes(stdout_data)
     # BOJ's default checker generally treats runs of whitespace as equivalent.
     if actual.split() == expected.split():
         return JudgeResult(case, "AC", elapsed, memory_limit_mb)
     return JudgeResult(case, "WA", elapsed, memory_limit_mb, "output differs from expected output")
-
 
 def run_suite(
     source: Path,
