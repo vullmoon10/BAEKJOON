@@ -38,7 +38,8 @@ The browser edition uses JSZip and Pyodide from public CDNs. An internet connect
 
 - This is a client-side learning tool, not a server-hosted multi-user service.
 - Browser execution does not provide the same OS-level CPU, memory, and process isolation as the Python CLI judge.
-- Infinite loops or resource-heavy code may make the browser tab unresponsive. Run only code you trust.
+- Browser execution runs in a dedicated Web Worker. Each test has a 2-second wall-clock limit; a timeout terminates the worker and stops the remaining cases in that run.
+- Standard output is capped at 1 MiB per test. The browser runner does not provide OS-level memory isolation, so memory-intensive code can still affect browser resource usage. Run only code you trust.
 - Local test AC means only that the configured cases passed; it does not guarantee BOJ AC.
 - Test cases are stored in the browser's local storage by problem ID. Exported ZIPs contain notebook edits and archive files, not browser-local test-case storage.
 - ZIP import/export preserves non-notebook files as well as notebooks and catalog metadata.

@@ -83,6 +83,50 @@ $("folderInput").onchange=async e=>{try{await loadFolder([...e.target.files]);$(
 function afterLoad(){state.problems.sort((a,b)=>(a.step||999)-(b.step||999)||Number(a.id)-Number(b.id));renderList();$("exportBtn").disabled=state.problems.length===0;if(state.problems.length)select(state.problems[0]);else alert("문제 ID를 인식한 노트북이 없어. 파일명이나 노트북 본문에서 BOJ 문제 번호를 찾을 수 있어야 해.")}
 $("exportBtn").onclick=async()=>{if(!window.JSZip){alert("ZIP 라이브러리를 불러오지 못했어.");return}if(state.dirty&&!confirm("현재 코드 수정사항을 노트북에 반영하고 내보낼까?"))return;if(state.dirty)$("saveBtn").click();const zip=new JSZip();for(const [path,bytes] of state.files){const p=state.problems.find(x=>x.path===path);if(p)zip.file(path,JSON.stringify(p.doc,null,1));else zip.file(path,bytes)}const blob=await zip.generateAsync({type:"blob",compression:"DEFLATE",compressionOptions:{level:6}});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="BOJ-Study-REA-edited.zip";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)};
 async function getPyodide(){if(state.pyodide)return state.pyodide;$("output").textContent="Python 런타임 다운로드 중…";const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js";document.head.append(s);await new Promise((ok,no)=>{s.onload=ok;s.onerror=()=>no(Error("Pyodide CDN 연결 실패"))});state.pyodide=await loadPyodide();return state.pyodide}
-$("runBtn").onclick=async()=>{const p=state.selected;if(!p)return;if(state.dirty){if(!confirm("코드 수정사항을 노트북에 반영하고 실행할까?"))return;$("saveBtn").click()}const tests=Object.entries(casesFor(p.id));if(!tests.length){alert("먼저 테스트 케이스를 추가해.");return}const btn=$("runBtn");btn.disabled=true;$("verdict").textContent="실행 중";$("verdict").className="verdict muted";let all=true,lines=[];try{const py=await getPyodide();for(const [name,t] of tests){const started=performance.now();py.globals.set("__rea_code",$("code").value);py.globals.set("__rea_input",t.input);let actual="";try{const result=py.runPython("import sys,io,contextlib\n__buf=io.StringIO()\n__old=sys.stdin\nsys.stdin=io.StringIO(__rea_input)\ntry:\n with contextlib.redirect_stdout(__buf):\n  exec(compile(__rea_code, '<REA>', 'exec'), {'__name__':'__main__'})\nfinally:\n sys.stdin=__old\n__buf.getvalue()");actual=result.toString();result.destroy()}catch(e){actual="실행 오류: "+e.message}const elapsed=(performance.now()-started)/1000;const norm=x=>x.trim().split(/\s+/).filter(Boolean).join(" ");const ok=actual.startsWith("실행 오류:")?false:norm(actual)===norm(t.expected);all&&=ok;lines.push((ok?"AC":"WA")+" · "+name+" · "+elapsed.toFixed(3)+"s\n"+(ok?"":("기대: "+t.expected+"\n실제: "+actual)))}$("output").textContent=lines.join("\n\n");$("verdict").textContent=all?"AC":"WA";$("verdict").className="verdict "+(all?"ac":"wa")}catch(e){$("output").textContent=e.stack||e.message;$("verdict").textContent="오류";$("verdict").className="verdict err"}finally{btn.disabled=false}};
+$("runBtn").onclick=async()=>{
+ const p=state.selected;if(!p)return;
+ if(state.dirty){if(!confirm("코드 수정사항을 노트북에 반영하고 실행할까?"))return;$("saveBtn").click()}
+ const tests=Object.entries(casesFor(p.id));
+ if(!tests.length){alert("먼저 테스트 케이스를 추가해.");return}
+ const btn=$("runBtn");btn.disabled=true;$("verdict").textContent="실행 준비 중";$("verdict").className="verdict muted";
+ const worker=new Worker(new URL("./rea/browser_runner_worker.js",location.href));
+ let all=true,lines=[],timedOut=false;
+ try{
+  for(const [name,t] of tests){
+   const result=await new Promise(resolve=>{
+    let timer=null,started=0,settled=false;
+    const finish=value=>{if(settled)return;settled=true;if(timer)clearTimeout(timer);resolve(value)};
+    worker.onmessage=e=>{
+     const data=e.data||{};
+     if(data.type==="ready"){
+      started=performance.now();
+      timer=setTimeout(()=>{timedOut=true;worker.terminate();finish({verdict:"TLE",elapsed:(performance.now()-started)/1000,output:"실행 시간 제한 초과 (2초)"})},2000);
+     }else if(data.type==="result"){
+      finish({verdict:"OK",elapsed:(performance.now()-started)/1000,output:data.output||""});
+     }else if(data.type==="error"){
+      finish({verdict:data.outputLimit?"OLE":"RE",elapsed:started?(performance.now()-started)/1000:0,output:data.message||"실행 오류"});
+     }
+    };
+    worker.onerror=e=>finish({verdict:"RE",elapsed:started?(performance.now()-started)/1000:0,output:e.message||"Worker 오류"});
+    worker.postMessage({type:"run",code:$("code").value,input:t.input});
+   });
+   const norm=x=>String(x).trim().split(/\s+/).filter(Boolean).join(" ");
+   const ok=result.verdict==="OK"&&norm(result.output)===norm(t.expected);
+   const verdict=result.verdict==="OK"?(ok?"AC":"WA"):result.verdict;
+   all&&=ok;
+   lines.push(verdict+" · "+name+" · "+result.elapsed.toFixed(3)+"s\n"+(ok?"":("기대: "+t.expected+"\n실제: "+result.output)));
+   if(timedOut)break;
+  }
+  if(timedOut)lines.push("나머지 테스트는 시간 초과로 실행하지 않았어.");
+  $("output").textContent=lines.join("\n\n");
+  const failed=lines.some(line=>/^(WA|RE|TLE|OLE) ·/.test(line));
+  $("verdict").textContent=timedOut?"TLE":(failed?"실패":"AC");
+  $("verdict").className="verdict "+(timedOut||failed?"wa":"ac");
+ }catch(e){
+  $("output").textContent=e.stack||e.message;$("verdict").textContent="오류";$("verdict").className="verdict err";
+ }finally{
+  worker.terminate();btn.disabled=false;
+ }
+};
 })();
 </script></body></html>
