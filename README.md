@@ -6,7 +6,7 @@ BOJ REA is the first reference adapter for the REA (Reverse Engineering Anything
 
 The distributable `BOJ-Study-full.zip` is the single source of truth for the complete notebook collection, including official BOJ step 5 (문자열, 11 problems). There is no separate step-5 folder or merge step. REA reads the stage metadata from the archive's `catalog.json` and provides a stage filter in its desktop interface.
 
-- [Download BOJ-Study-full.zip](https://github.com/vullmoon10/BAEKJOON/raw/refs/heads/rea/boj-local-judge/BOJ-Study-full.zip)
+- [Download BOJ-Study-full.zip](https://github.com/vullmoon10/BAEKJOON/raw/refs/heads/Local-BOJ-Checkpoint/BOJ-Study-full.zip)
 
 ## Scope
 
@@ -18,6 +18,30 @@ The distributable `BOJ-Study-full.zip` is the single source of truth for the com
 - Run Python solutions against local test files with time, memory, and output limits.
 
 The collector intentionally stores public step-page metadata and canonical links, not full problem statements, examples, or images. Open the linked BOJ page to read the original statement.
+
+## Browser Edition (recommended)
+
+REA includes a browser-based workspace in `index.html`. It is distributed with the repository source ZIP, so no desktop GUI installation is required.
+
+### Start
+
+1. Download the [Local-BOJ-Checkpoint ZIP archive](https://github.com/vullmoon10/BAEKJOON/archive/refs/heads/Local-BOJ-Checkpoint.zip).
+2. Extract the archive.
+3. Open `index.html` in a modern browser.
+4. Choose **ZIP 열기** and load `BOJ-Study-full.zip), or choose **폴더 열기** and select an extracted notebook folder.
+5. Select a problem, edit its solution cell, add sample/custom input-output cases, and run the local checks.
+6. Choose **수정본 ZIP 내보내기** to export the edited notebook collection.
+
+The browser edition uses JSZip and Pyodide from public CDNs. An internet connection is required to load those libraries and the Python runtime. Once loaded, the Python solution code runs in the browser through Pyodide; it is not submitted to BOJ.
+
+### Browser edition limitations
+
+- This is a client-side learning tool, not a server-hosted multi-user service.
+- Browser execution does not provide the same OS-level CPU, memory, and process isolation as the Python CLI judge.
+- Infinite loops or resource-heavy code may make the browser tab unresponsive. Run only code you trust.
+- Local test AC means only that the configured cases passed; it does not guarantee BOJ AC.
+- Test cases are stored in the browser's local storage by problem ID. Exported ZIPs contain notebook edits and archive files, not browser-local test-case storage.
+- ZIP import/export preserves non-notebook files as well as notebooks and catalog metadata.
 
 ## Requirements
 
