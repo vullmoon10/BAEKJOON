@@ -187,26 +187,21 @@ It also includes **BOJ problem search and one-click notebook creation**. Use **B
 
 The toolbar's **자가 진단** button runs the built-in regression tests and displays their output inside the app. The same test can still be run from a terminal with `python REA.py --self-test`.
 
-### Automatic publishing policy
+### Local-only verification policy
 
-- Saving a solution triggers local judging.
-- GitHub publishing is allowed only when every configured local test passes (AC), Git sync is enabled, and the exact saved source is the source that passed.
-- Automatic publishing is restricted to the `rea/boj-local-judge` branch. The `main` branch is never used by this workflow.
-- Git must be installed and the notebook folder must be inside a clone with an authenticated `origin` remote. GitHub authentication is handled by the user's Git credential manager; REA does not ask for or store a password or token.
-- A Git push failure is reported; REA does not force-push or overwrite remote history.
+- REA saves solutions to the selected local notebook and runs the configured local test cases.
+- Automatic GitHub commit/push after an AC result is disabled and removed from the desktop workflow.
+- BOJ submission-form preparation and submission-status shortcuts are removed. REA does not submit code to BOJ.
+- GitHub remains the source repository for project development, but solution verification does not publish user solutions.
+- Local test results are stored in the app's SQLite history.
 
-### BOJ submission handoff
+### Local verification workflow
 
-The BOJ button opens the official submission form after confirmation. If optional Playwright is installed, REA can open a persistent local browser profile, wait for the user's own BOJ login, and prefill the source and Python 3 language when the page exposes those controls. The user must review the form and press BOJ's final Submit button manually. REA does not automate CAPTCHA or submit on the user's behalf. The submission-status button opens BOJ's public status page for that problem.
-
-Optional browser helper:
-
-```bash
-python -m pip install playwright
-python -m playwright install chromium
-```
-
-Without Playwright, REA copies the source to the clipboard and opens the official submission page.
+1. Select a problem from the loaded notebook collection.
+2. Edit the solution cell and save it locally.
+3. Run the configured sample and custom test cases.
+4. Review per-case verdicts, execution time, and history.
+5. Add public BOJ examples or custom edge cases to improve local coverage.
 
 ### Important judging limits
 
