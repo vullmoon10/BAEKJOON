@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 """
 REA — Reverse Engineering Anything
-Standalone BOJ Notebook local judge.
+Standalone BOJ local code verifier.
 
 Python 3.10+; standard library only.
 Run: python REA.py
 Self-test: python REA.py --self-test
 
-Security: submitted code runs with your account permissions. A subprocess is
+Security: user code runs locally with your account permissions. A subprocess is
 not a complete sandbox. Only run code you trust.
 """
 from __future__ import annotations
@@ -611,66 +611,6 @@ def create_problem_notebook(problem, root: Path):
         "hash": digest("# 여기에 풀이 코드를 작성하세요\n"), "cell_index": 1,
     }
 
-def prepare_boj_form(problem_id, code, notify=None, timeout=180):
-    """Open a persistent local browser profile and prefill BOJ's submission form.
-
-    The user logs in through BOJ's own page and manually presses Submit.
-    This deliberately does not automate CAPTCHA or the final submission click.
-    Requires optional Playwright: pip install playwright; playwright install chromium.
-    """
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError as exc:
-        raise RuntimeError(
-            "브라우저 자동 입력 기능에는 Playwright가 필요해. "
-            "설치 후 'playwright install chromium'을 실행하거나 기본 제출 준비를 사용해."
-        ) from exc
-
-    profile = data_dir() / "boj-browser-profile"
-    profile.mkdir(parents=True,exist_ok=True)
-    url = f"https://www.acmicpc.net/submit/{int(problem_id)}"
-    with sync_playwright() as playwright:
-        context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(profile),headless=False
-        )
-        try:
-            page = context.new_page()
-            page.goto(url,wait_until="domcontentloaded",timeout=45000)
-            source = page.locator("#source, textarea[name='source'], textarea").first
-            source.wait_for(state="visible",timeout=int(timeout)*1000)
-
-            language_selected = False
-            for select in page.locator("select").all():
-                try:
-                    options = select.locator("option").all()
-                    for option in options:
-                        label = (option.inner_text() or "").strip().lower()
-                        value = option.get_attribute("value")
-                        if value and "python 3" in label and "pypy" not in label:
-                            select.select_option(value=value)
-                            language_selected = True
-                            break
-                    if language_selected:
-                        break
-                except Exception:
-                    continue
-
-            source.fill(code)
-            return_message = (
-                "BOJ 제출 양식을 열고 코드를 입력했어. "
-                + ("Python 3 언어도 선택했어. " if language_selected else
-                   "언어 선택은 직접 확인해 줘. ")
-                + "코드와 문제 번호를 확인한 뒤 BOJ 페이지에서 직접 제출 버튼을 눌러."
-            )
-            if notify:
-                notify(return_message)
-            # Keep the browser open for the user's final review and manual submit.
-            page.wait_for_event("close",timeout=0)
-            return return_message
-        finally:
-            context.close()
-
-
 def write_notebook_solution(problem, code):
     """Atomically save edited code into the selected notebook's solution cell."""
     path = Path(problem["path"])
@@ -725,49 +665,6 @@ def write_notebook_solution(problem, code):
         except OSError:
             pass
     return index
-
-
-def git_publish_notebook(path: Path, problem_id: str):
-    """Commit and push only this notebook using the user's configured Git credentials."""
-    git = shutil.which("git")
-    if not git:
-        raise RuntimeError("Git이 설치되어 있지 않아 원격 반영을 할 수 없음")
-    path = path.resolve()
-
-    def call(args,timeout=30,cwd=None):
-        result = subprocess.run([git,"-C",str(cwd or path.parent),*args],capture_output=True,
-                                text=True,encoding="utf-8",errors="replace",timeout=timeout)
-        if result.returncode:
-            message = (result.stderr or result.stdout or "git 명령 실패").strip()
-            raise RuntimeError(message[-1800:])
-        return result.stdout.strip()
-
-    root = Path(call(["rev-parse","--show-toplevel"])).resolve()
-    try:
-        relative = path.relative_to(root).as_posix()
-    except ValueError:
-        raise RuntimeError("노트북이 Git 저장소 내부에 있지 않음")
-    branch = call(["branch","--show-current"])
-    if not branch:
-        raise RuntimeError("detached HEAD 상태라 브랜치에 반영할 수 없음")
-    if branch != "rea/boj-local-judge":
-        raise RuntimeError(
-            f"보호 정책: rea/boj-local-judge 브랜치에서만 자동 반영 가능 (현재: {branch})"
-        )
-    call(["remote","get-url","origin"])
-    call(["add","--",relative],cwd=root)
-    staged = subprocess.run([git,"-C",str(root),"diff","--cached","--quiet","--",relative])
-    if staged.returncode == 0:
-        return "원격 반영할 변경 사항이 없음"
-    if staged.returncode not in (0,1):
-        raise RuntimeError("Git stage 상태 확인 실패")
-    message = f"REA: save BOJ {problem_id} notebook"
-    call(["-c","core.quotepath=false","commit","-m",message,"--",relative],timeout=60,cwd=root)
-    try:
-        call(["push","-u","origin",branch],timeout=90)
-    except Exception as exc:
-        raise RuntimeError(f"로컬 커밋은 완료됐지만 push 실패. 강제 덮어쓰기는 하지 않았어. {exc}") from exc
-    return f"GitHub 반영 완료: {branch}"
 
 
 def _current_vms_bytes():
@@ -1046,14 +943,6 @@ def execute(code, stdin, time_limit, memory_mb, output_mb):
                 kernel32.CloseHandle(job)
 
 
-def should_publish(verdict, sync_enabled, saved_hash, code):
-    """Only the exact saved source that passed every local test may be published."""
-    return bool(
-        sync_enabled and verdict == "AC" and saved_hash
-        and saved_hash == digest(code)
-    )
-
-
 def judge(code, cases, time_limit, memory_mb, output_mb, strict=False):
     if not code.strip():
         return "CE","풀이 코드가 비어 있음",0.0,[]
@@ -1157,17 +1046,6 @@ def self_test():
     sample_ok &= parser.samples.get(("output",2))=="&"
     ok &= sample_ok
     print(("PASS" if sample_ok else "FAIL"),"BOJ public sample HTML parser")
-    publish_tests = [
-        ("AC saved",should_publish("AC",True,digest("print(1)"),"print(1)"),True),
-        ("WA blocked",should_publish("WA",True,digest("print(1)"),"print(1)"),False),
-        ("unsaved blocked",should_publish("AC",True,"","print(1)"),False),
-        ("stale source blocked",should_publish("AC",True,digest("print(1)"),"print(2)"),False),
-        ("sync disabled",should_publish("AC",False,digest("print(1)"),"print(1)"),False),
-    ]
-    for name,got,want in publish_tests:
-        passed = got == want
-        ok &= passed
-        print(("PASS" if passed else "FAIL"),"GitHub publish gate:",name)
     # Notebook regression tests: import/scan 572 files, safe save, corrupt input,
     # ZIP ingestion, and SQLite persistence across Database instances.
     original_data_dir = data_dir
@@ -1272,12 +1150,8 @@ class REAWindow:
         self.root.geometry("1280x800"); self.root.minsize(980,620)
         self.events=queue.Queue(); self.watcher=None; self.root_path=None
         self.selected=None; self.batch_running=False
-        self.publishable_hashes={}
-        self.publishing=set()
         self.auto=tk.BooleanVar(value=self.db.setting("auto",True))
         self.strict=tk.BooleanVar(value=self.db.setting("strict",False))
-        # Saving should attempt the requested remote sync by default; users can opt out.
-        self.git_sync=tk.BooleanVar(value=self.db.setting("git_sync",True))
         self._build(); self.refresh()
         self.root.after(150,self.process_events)
         self.root.protocol("WM_DELETE_WINDOW",self.close)
@@ -1337,8 +1211,6 @@ class REAWindow:
         self.history=tk.Text(history_tab,state="disabled",wrap="word"); self.history.pack(fill="both",expand=True)
         bottom=ttk.Frame(self.root,padding=8); bottom.pack(fill="x")
         self.status=tk.StringVar(value="준비"); ttk.Label(bottom,textvariable=self.status).pack(side="left")
-        ttk.Checkbutton(bottom,text="저장 시 GitHub 원격 반영",variable=self.git_sync,
-            command=lambda:self.db.set_setting("git_sync",self.git_sync.get())).pack(side="right")
         ttk.Checkbutton(bottom,text="자동 채점",variable=self.auto,
             command=lambda:self.db.set_setting("auto",self.auto.get())).pack(side="right",padx=10)
         ttk.Checkbutton(bottom,text="엄격 비교",variable=self.strict,
@@ -1463,10 +1335,6 @@ class REAWindow:
         ttk.Button(self.actions,text="저장 + 채점",command=self.save_and_grade).pack(side="left",padx=2)
         ttk.Button(self.actions,text="빠른 채점",command=self.grade).pack(side="left",padx=2)
         ttk.Button(self.actions,text="BOJ 열기",command=lambda:webbrowser.open(p["url"])).pack(side="left",padx=2)
-        ttk.Button(self.actions,text="BOJ 제출 준비",command=self.prepare_boj_submission).pack(side="left",padx=2)
-        ttk.Button(self.actions,text="제출 현황",command=lambda:webbrowser.open(
-            f"https://www.acmicpc.net/status?problem_id={p['id']}"
-        )).pack(side="left",padx=2)
         ttk.Button(self.actions,text="제한값",command=self.limits).pack(side="left",padx=2)
         self.refresh_cases(); self.refresh_history()
 
@@ -1592,55 +1460,12 @@ class REAWindow:
             except Exception as exc: messagebox.showerror("입력 오류",str(exc))
         ttk.Button(win,text="저장",command=save).pack(pady=8)
 
-    def prepare_boj_submission(self):
-        if not self.selected:return
-        pid=self.selected
-        code=self.code.get("1.0","end-1c")
-        if not code.strip():
-            messagebox.showwarning("BOJ 제출","제출할 풀이 코드가 비어 있어.")
-            return
-        if not messagebox.askyesno(
-            "BOJ 제출 확인",
-            f"{pid}번 문제의 제출 양식을 준비할까?\\n\\n"
-            "BOJ 로그인은 공식 브라우저 화면에서 직접 진행하고, "
-            "최종 제출 버튼도 직접 눌러야 해."
-        ):
-            return
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            try:
-                self.root.clipboard_clear()
-                self.root.clipboard_append(code)
-                self.root.update()
-                webbrowser.open(f"https://www.acmicpc.net/submit/{pid}")
-                self.status.set(
-                    "코드를 복사하고 BOJ 제출 페이지를 열었어. "
-                    "Playwright가 설치되면 양식 자동 입력도 사용할 수 있어."
-                )
-                return
-            except Exception as exc:
-                messagebox.showerror("BOJ 제출 준비 실패",str(exc))
-                return
-        self.status.set(f"{pid}: BOJ 브라우저 제출 양식 준비 중...")
-        def worker():
-            try:
-                # The browser stays open until the user closes it.
-                prepare_boj_form(
-                    pid,code,
-                    notify=lambda msg:self.events.put(("boj_prepared",(pid,msg,None)))
-                )
-            except Exception as exc:
-                self.events.put(("boj_prepared",(pid,None,str(exc))))
-        threading.Thread(target=worker,daemon=True).start()
-
     def save_and_grade(self):
         if not self.selected:return
         p=self.db.problem(self.selected); code=self.code.get("1.0","end-1c")
         try:
             index=write_notebook_solution(p,code)
             self.db.update_code(self.selected,code,index); self.code.edit_modified(False)
-            self.publishable_hashes[self.selected]=digest(code)
             self.status.set(f'{self.selected}: 노트북 저장 완료')
         except Exception as exc:
             messagebox.showerror("노트북 저장 실패",str(exc)); return
@@ -1777,31 +1602,10 @@ class REAWindow:
                 elif kind=="graded":
                     pid,(v,detail,elapsed,rows),code=data
                     self.db.update_code(pid,code); self.db.record(pid,v,detail,elapsed,rows); self.refresh()
-                    # Never publish an untested or failing notebook. Only the exact
-                    # saved version that earned AC is eligible for GitHub sync.
-                    if (should_publish(
-                        v,self.git_sync.get(),self.publishable_hashes.get(pid),code
-                    ) and pid not in self.publishing):
-                        self.publishing.add(pid)
-                        def publish(target_id=pid,target_path=self.db.problem(pid)["path"]):
-                            try:
-                                result=git_publish_notebook(Path(target_path),target_id)
-                                self.events.put(("published",(target_id,result,None)))
-                            except Exception as exc:
-                                self.events.put(("published",(target_id,None,str(exc))))
-                        threading.Thread(target=publish,daemon=True).start()
                     if self.selected==pid:
                         self.result.set(f"{v} · {detail} · {elapsed:.3f}s")
                         self.refresh_cases(); self.refresh_history()
                     self.status.set(f"{pid}: {v}")
-                elif kind=="boj_prepared":
-                    pid,msg,error=data
-                    if error:
-                        self.status.set(f"{pid}: BOJ 제출 양식 준비 실패")
-                        messagebox.showwarning("BOJ 제출 준비",error)
-                    else:
-                        self.status.set(f"{pid}: BOJ 제출 양식 준비 완료")
-                        messagebox.showinfo("BOJ 제출 준비",msg)
                 elif kind=="self_test_done":
                     code,output=data
                     self.self_test_running=False
@@ -1837,13 +1641,6 @@ class REAWindow:
                             self.db.add_case(pid,name,inp,out)
                         if self.selected==pid:self.refresh_cases()
                         self.status.set(f"{pid}: 공개 예제 {len(pairs)}개 가져옴")
-                elif kind=="published":
-                    pid,result,error=data
-                    self.publishing.discard(pid)
-                    if error:
-                        self.status.set(f"{pid}: GitHub 반영 실패")
-                        messagebox.showwarning("GitHub 원격 반영 실패",error)
-                    else:self.status.set(f"{pid}: {result}")
                 elif kind=="batch_progress":
                     i,total,pid=data; self.status.set(f"전체 채점 중 {i}/{total} · {pid}")
                 elif kind=="batch_done":
