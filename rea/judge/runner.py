@@ -25,12 +25,19 @@ def _preexec_limits(memory_mb: int, time_limit: float, output_limit_mb: int):
     # Called only on POSIX, in the child immediately before exec.
     import resource
 
+    def apply_limit(kind: int, soft: int, hard: int) -> None:
+        _, inherited_hard = resource.getrlimit(kind)
+        if inherited_hard != resource.RLIM_INFINITY:
+            hard = min(hard, inherited_hard)
+            soft = min(soft, hard)
+        resource.setrlimit(kind, (soft, hard))
+
     memory = memory_mb * 1024 * 1024
     output = output_limit_mb * 1024 * 1024
-    resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+    apply_limit(resource.RLIMIT_AS, memory, memory)
     cpu = max(1, math.ceil(time_limit))
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (output, output))
+    apply_limit(resource.RLIMIT_CPU, cpu, cpu + 1)
+    apply_limit(resource.RLIMIT_FSIZE, output, output)
 
 
 def _windows_job_limit(process: subprocess.Popen, memory_mb: int):
