@@ -216,9 +216,11 @@ def run_case(
             stdout_thread.start()
             stderr_thread.start()
 
+            timed_out = False
             try:
                 process.wait(timeout=time_limit)
             except subprocess.TimeoutExpired:
+                timed_out = True
                 _kill_process(process)
                 process.wait()
 
@@ -233,7 +235,7 @@ def run_case(
                 _kill_process(process)
                 process.wait()
                 return JudgeResult(case, "JUDGE_ERROR", elapsed, memory_limit_mb, "process did not terminate cleanly")
-            if elapsed >= time_limit and process.returncode != 0:
+            if timed_out:
                 return JudgeResult(case, "TLE", elapsed, memory_limit_mb)
             if process.returncode != 0:
                 if os.name != "nt" and process.returncode in (-signal.SIGKILL, -signal.SIGSEGV):
