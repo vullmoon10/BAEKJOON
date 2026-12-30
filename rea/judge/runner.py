@@ -177,6 +177,7 @@ def run_case(
         job = None
         kernel32 = None
         process = None
+        stderr_file = tempfile.TemporaryFile() if os.name != "nt" else None
         try:
             kwargs = {}
             if os.name == "nt":
@@ -185,74 +186,57 @@ def run_case(
                 kwargs["preexec_fn"] = _preexec_limits(memory_limit_mb, time_limit, output_limit_mb)
                 kwargs["start_new_session"] = True
 
-            process = subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, env=env, **kwargs
-            )
-            if os.name == "nt":
-                job, kernel32 = _windows_job_limit(process, memory_limit_mb)
+            with input_path.open("rb") as input_stream:
+                process = subprocess.Popen(
+                    command, stdin=input_stream, stdout=subprocess.PIPE,
+                    stderr=stderr_file if stderr_file is not None else subprocess.DEVNULL,
+                    env=env, **kwargs
+                )
+                if os.name == "nt":
+                    job, kernel32 = _windows_job_limit(process, memory_limit_mb)
 
-            output_exceeded = threading.Event()
-            stdout_data = bytearray()
-            stderr_data = bytearray()
+                output_exceeded = threading.Event()
+                stdout_data = bytearray()
+                stdout_thread = threading.Thread(
+                    target=lambda: stdout_data.extend(
+                        _capture_stdout(process.stdout, output_limit_mb * 1024 * 1024, process, output_exceeded)
+                    ),
+                    daemon=True,
+                )
+                stdout_thread.start()
 
-            def write_input():
+                timed_out = False
                 try:
-                    process.stdin.write(input_data)
-                    process.stdin.flush()
-                except (BrokenPipeError, OSError):
-                    pass
-                finally:
-                    try:
-                        process.stdin.close()
-                    except OSError:
-                        pass
+                    process.wait(timeout=time_limit)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    _kill_process(process)
+                    process.wait()
 
-            stdin_thread = threading.Thread(target=write_input, daemon=True)
-            stdout_thread = threading.Thread(
-                target=lambda: stdout_data.extend(
-                    _capture_stdout(process.stdout, output_limit_mb * 1024 * 1024, process, output_exceeded)
-                ),
-                daemon=True,
-            )
-            stderr_thread = threading.Thread(
-                target=lambda: stderr_data.extend(_capture_stderr(process.stderr)),
-                daemon=True,
-            )
-            stdin_thread.start()
-            stdout_thread.start()
-            stderr_thread.start()
+                stdout_thread.join(timeout=2)
+                elapsed = time.perf_counter() - start
 
-            timed_out = False
-            try:
-                process.wait(timeout=time_limit)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                _kill_process(process)
-                process.wait()
-
-            stdin_thread.join(timeout=1)
-            stdout_thread.join(timeout=2)
-            stderr_thread.join(timeout=2)
-            elapsed = time.perf_counter() - start
-
-            if output_exceeded.is_set():
-                return JudgeResult(case, "OLE", elapsed, memory_limit_mb, "stdout exceeded configured limit")
-            if process.returncode is None:
-                _kill_process(process)
-                process.wait()
-                return JudgeResult(case, "JUDGE_ERROR", elapsed, memory_limit_mb, "process did not terminate cleanly")
-            if timed_out:
-                return JudgeResult(case, "TLE", elapsed, memory_limit_mb)
-            if process.returncode != 0:
-                if os.name != "nt" and process.returncode in (-signal.SIGKILL, -signal.SIGSEGV):
-                    verdict = "MLE" if process.returncode == -signal.SIGKILL else "RE"
-                elif os.name != "nt" and process.returncode == -signal.SIGXCPU:
-                    verdict = "TLE"
-                else:
-                    verdict = "RE"
-                error_text = bytes(stderr_data).decode("utf-8", errors="replace")
-                return JudgeResult(case, verdict, elapsed, memory_limit_mb, error_text.strip())
+                if output_exceeded.is_set():
+                    return JudgeResult(case, "OLE", elapsed, memory_limit_mb, "stdout exceeded configured limit")
+                if process.returncode is None:
+                    _kill_process(process)
+                    process.wait()
+                    return JudgeResult(case, "JUDGE_ERROR", elapsed, memory_limit_mb, "process did not terminate cleanly")
+                if timed_out:
+                    return JudgeResult(case, "TLE", elapsed, memory_limit_mb)
+                if process.returncode != 0:
+                    if os.name != "nt" and process.returncode in (-signal.SIGKILL, -signal.SIGSEGV):
+                        verdict = "MLE" if process.returncode == -signal.SIGKILL else "RE"
+                    elif os.name != "nt" and process.returncode == -signal.SIGXCPU:
+                        verdict = "TLE"
+                    else:
+                        verdict = "RE"
+                    if stderr_file is not None:
+                        stderr_file.seek(0)
+                        error_text = stderr_file.read(2000).decode("utf-8", errors="replace")
+                    else:
+                        error_text = ""
+                    return JudgeResult(case, verdict, elapsed, memory_limit_mb, error_text.strip())
         except OSError as exc:
             if process is not None and process.poll() is None:
                 _kill_process(process)
@@ -261,6 +245,8 @@ def run_case(
         finally:
             if job and kernel32:
                 kernel32.CloseHandle(job)
+            if stderr_file is not None:
+                stderr_file.close()
 
     actual = bytes(stdout_data)
     # BOJ's default checker generally treats runs of whitespace as equivalent.
