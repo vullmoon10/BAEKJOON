@@ -28,7 +28,7 @@ REA includes a browser-based workspace in `index.html`. It is distributed with t
 1. Download the [Local-BOJ-Checkpoint ZIP archive](https://github.com/vullmoon10/BAEKJOON/archive/refs/heads/Local-BOJ-Checkpoint.zip).
 2. Extract the archive.
 3. Open `index.html` in a modern browser.
-4. Choose **ZIP 열기** and load `BOJ-Study-full.zip), or choose **폴더 열기** and select an extracted notebook folder.
+4. Choose **ZIP 열기** and load `BOJ-Study-full.zip`, or choose **폴더 열기** and select an extracted notebook folder.
 5. Select a problem, edit its solution cell, add sample/custom input-output cases, and run the local checks.
 6. Choose **수정본 ZIP 내보내기** to export the edited notebook collection.
 
